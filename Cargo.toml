@@ -1,0 +1,15 @@
+[workspace]
+members = ["art", "backend", "frontend", "laser", "scene", "shared", "vision"]
+resolver = "2"
+
+# Detection and decoding are unusable at opt-level 0, even in tests.
+[profile.dev.package."*"]
+opt-level = 2
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package.scene]
+opt-level = 3
+[profile.dev.package.vision]
+opt-level = 3
+[profile.dev.package.art]
+opt-level = 2

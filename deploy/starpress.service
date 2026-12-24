@@ -1,0 +1,30 @@
+[Unit]
+Description=Starpress laser marking
+# Only one program can hold the laser's USB connection.
+Conflicts=omni-sensor-live.service omni-sensor.service
+After=network.target omni-sensor-live.service omni-sensor.service
+
+[Service]
+ExecStart=/opt/starpress/starpress
+WorkingDirectory=/var/lib/starpress
+# Anyone who can reach the page can arm the pedal. 0.0.0.0 opens it to the network.
+Environment=HOST=127.0.0.1 PORT=3000 DATA_DIR=/var/lib/starpress STATE_DIR=/var/lib/omni-z
+StateDirectory=starpress omni-z
+StateDirectoryMode=0700
+Restart=always
+RestartSec=2
+# Stopping waits for the running list to end and the controller to reset.
+KillMode=mixed
+TimeoutStopSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+
+[Install]
+WantedBy=multi-user.target

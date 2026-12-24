@@ -1,0 +1,24 @@
+[package]
+name = "art"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+laser = { version = "0.1.0", path = "../laser" }
+shared = { version = "0.1.0", path = "../shared" }
+thiserror = "2.0.24"
+usvg = { version = "0.51.0", default-features = false }
+kurbo = "0.13.2"
+roxmltree = "0.21"
+svgtypes = "0.16"
+i_overlay = "=4.4.1"
+qrcode = { version = "0.14", default-features = false }
+epaint_default_fonts = "0.35"
+ttf-parser = "0.25"
+zune-jpeg = "0.5"
+zune-core = "0.5"
+png = "0.18"
+
+[dev-dependencies]
+base64 = "0.22"
+jpeg-encoder = "0.7"

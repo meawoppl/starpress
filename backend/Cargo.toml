@@ -1,0 +1,33 @@
+[package]
+name = "backend"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+alloc-stdlib = "=0.2.2"
+anyhow = "1.0.105"
+art = { version = "0.1.0", path = "../art" }
+axum = { version = "0.7", features = ["ws"] }
+bytes = "1.12.2"
+clap = { version = "4", features = ["derive"] }
+dotenvy = "0.15.7"
+futures-util = "0.3.34"
+imagesize = "0.15"
+laser = { version = "0.1.0", path = "../laser" }
+memory-serve = "0.6"
+scene = { version = "0.1.0", path = "../scene" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+shared = { version = "0.1.0", path = "../shared" }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["trace", "limit"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+vision = { version = "0.1.0", path = "../vision" }
+ws-bridge = { version = "0.1", features = ["server"] }
+zune-core = "0.5.6"
+zune-jpeg = "0.5.19"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }
