@@ -423,7 +423,13 @@ fn app() -> Html {
         <>
             <header class="top studio-top">
                 <div class="brand-group">
-                    <h1>{ "Starpress" }</h1>
+                    <div class="brand-title">
+                        <h1>{ "Starpress" }</h1>
+                        <span
+                            class="build-ver"
+                            title={format!("Starpress v{} ({})", shared::BUILD_VERSION, shared::BUILD_GIT_FULL)}
+                        >{ shared::BUILD_LABEL }</span>
+                    </div>
                     <div class="mode-switch" role="tablist" aria-label="Workspace mode">
                         <button
                             class={classes!((*local_mode == WorkspaceMode::Studio).then_some("active"))}

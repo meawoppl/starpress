@@ -15,6 +15,16 @@ pub use doc::*;
 use serde::{Deserialize, Serialize};
 use ws_bridge::WsEndpoint;
 
+pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD_GIT_HASH: &str = env!("STARPRESS_GIT_HASH");
+pub const BUILD_GIT_FULL: &str = env!("STARPRESS_GIT_FULL");
+pub const BUILD_LABEL: &str = concat!(
+    "v",
+    env!("CARGO_PKG_VERSION"),
+    " · ",
+    env!("STARPRESS_GIT_HASH")
+);
+
 pub struct AppSocket;
 
 impl WsEndpoint for AppSocket {
@@ -628,6 +638,10 @@ pub struct RunRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HealthResponse {
     pub status: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub git_hash: String,
 }
 
 #[cfg(test)]
@@ -636,6 +650,15 @@ mod tests {
 
     fn close(a: Point, b: Point) {
         assert!(a.distance(b) < 1e-9, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn build_metadata_is_populated() {
+        assert!(!BUILD_VERSION.is_empty());
+        assert!(!BUILD_GIT_HASH.is_empty());
+        assert!(!BUILD_GIT_FULL.is_empty());
+        assert!(BUILD_LABEL.contains(BUILD_VERSION));
+        assert!(BUILD_LABEL.contains(BUILD_GIT_HASH));
     }
 
     #[test]

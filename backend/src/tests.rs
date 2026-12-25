@@ -400,6 +400,8 @@ async fn web_routes() {
         .unwrap();
     let health: shared::HealthResponse = serde_json::from_slice(&body).unwrap();
     assert_eq!(health.status, "ok");
+    assert_eq!(health.version, shared::BUILD_VERSION);
+    assert_eq!(health.git_hash, shared::BUILD_GIT_HASH);
     assert_eq!(
         call(get("/any/page")).await.unwrap().status(),
         StatusCode::OK

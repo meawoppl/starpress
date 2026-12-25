@@ -232,6 +232,8 @@ aside { overflow-y: auto; display: flex; flex-direction: column; gap: 14px; scro
 .studio-top .stop { height: 38px; font-size: 16px; padding: 0 16px; gap: 8px; }
 
 .brand-group { display: flex; align-items: center; gap: 12px; flex: none; }
+.brand-title { display: flex; flex-direction: column; justify-content: center; gap: 1px; line-height: 1.05; }
+.build-ver { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; font-weight: 500; color: var(--muted); letter-spacing: .02em; white-space: nowrap; user-select: text; }
 .mode-switch { display: inline-flex; background: var(--ground); border: 1px solid var(--line); border-radius: 8px; padding: 2px; gap: 2px; }
 .mode-switch button { min-height: 30px; padding: 3px 11px; font-size: 13px; border: 0; background: transparent; color: var(--muted); border-radius: 6px; }
 .mode-switch button.active { background: var(--amber); color: var(--ink); }
