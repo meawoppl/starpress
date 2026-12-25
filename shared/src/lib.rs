@@ -466,6 +466,8 @@ pub enum ClientMsg {
     /// Arm the physical pedal to mark/cut the compiled Studio document on the bed.
     ArmStudio {
         ignore_door: bool,
+        #[serde(default)]
+        ignore_calibration: bool,
     },
     /// Trace one or more closed polygons in bed mm with the safe red pilot pointer
     /// (empty stops framing).
@@ -803,7 +805,14 @@ mod tests {
             ClientMsg::UpdateDocument {
                 doc: Box::new(Document::new("Test")),
             },
-            ClientMsg::ArmStudio { ignore_door: false },
+            ClientMsg::ArmStudio {
+                ignore_door: false,
+                ignore_calibration: false,
+            },
+            ClientMsg::ArmStudio {
+                ignore_door: true,
+                ignore_calibration: true,
+            },
             ClientMsg::Frame {
                 polygon: vec![Point::new(-10.0, -10.0), Point::new(10.0, 10.0)],
                 polygons: Vec::new(),
@@ -824,6 +833,15 @@ mod tests {
             ClientMsg::Frame {
                 polygon: vec![Point::new(1.0, 2.0)],
                 polygons: Vec::new(),
+            }
+        );
+        // Legacy ArmStudio payloads without `ignore_calibration` default to false.
+        let legacy_arm = r#"{"type":"ArmStudio","ignore_door":false}"#;
+        assert_eq!(
+            serde_json::from_str::<ClientMsg>(legacy_arm).unwrap(),
+            ClientMsg::ArmStudio {
+                ignore_door: false,
+                ignore_calibration: false,
             }
         );
     }

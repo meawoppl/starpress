@@ -28,6 +28,7 @@ ssh "$host" "set -e
   sleep 8
   systemctl is-active starpress
   test \"\$(systemctl show starpress -p NRestarts --value)\" = 0
-  curl -fsS localhost:3000/api/health"
+  port=\"\$(systemctl show starpress -p Environment --value | grep -oE 'PORT=[0-9]+' | tail -n1 | cut -d= -f2)\"
+  curl -fsS \"localhost:\${port:-3000}/api/health\""
 echo
 echo "ssh -L 3000:localhost:3000 $host, then http://localhost:3000"

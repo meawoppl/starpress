@@ -391,6 +391,9 @@ main.studio-layout {
 .frame-control { display: flex; flex-direction: column; gap: 5px; }
 .active-frame { border-color: var(--amber) !important; color: var(--amber) !important; background: rgba(255, 181, 71, .14) !important; }
 .arm-btn { min-height: 44px; font-size: 16px; font-weight: 700; }
+.cal-bypass-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.cal-bypass-btn, .cal-run-btn { min-height: 32px; font-size: 12px; font-weight: 600; padding: 4px 8px; }
+.cal-bypass-btn.active { border-color: var(--amber); color: var(--amber); background: rgba(255, 181, 71, .16); }
 .door-override { color: var(--amber); font-weight: 600; }
 .sim-controls { display: flex; flex-direction: column; gap: 6px; }
 .sim-card { border-style: dashed; }

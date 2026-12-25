@@ -155,7 +155,10 @@ impl Play {
     }
 
     fn arm_studio(&mut self) {
-        let arm = ClientMsg::ArmStudio { ignore_door: false };
+        let arm = ClientMsg::ArmStudio {
+            ignore_door: false,
+            ignore_calibration: false,
+        };
         self.engine.handle(arm, self.now);
     }
 
@@ -655,13 +658,42 @@ fn arming_the_studio_needs_everything_in_place() {
     p.engine.handle(ClientMsg::Disarm, p.now);
     p.inputs = DOOR_OPEN;
     p.frame();
-    p.engine
-        .handle(ClientMsg::ArmStudio { ignore_door: true }, p.now);
+    p.engine.handle(
+        ClientMsg::ArmStudio {
+            ignore_door: true,
+            ignore_calibration: false,
+        },
+        p.now,
+    );
     p.frames(20);
     assert_eq!(p.phase(), Phase::Ready);
     assert!(p.engine.live(p.now).door_ignored);
     p.edit();
     assert!(!p.engine.live(p.now).door_ignored);
+
+    // Without camera calibration only when the operator explicitly bypasses it.
+    let mut p = Play::studio();
+    p.engine.handle(ClientMsg::Disarm, p.now);
+    p.engine.camera = None;
+    p.engine.take_notices();
+    p.arm_studio();
+    assert!(!p.armed());
+    p.engine.take_notices();
+    p.engine.handle(
+        ClientMsg::ArmStudio {
+            ignore_door: false,
+            ignore_calibration: true,
+        },
+        p.now,
+    );
+    p.frames(20);
+    assert_eq!(p.phase(), Phase::Ready);
+    let said = p.engine.take_notices();
+    assert!(
+        said.iter()
+            .any(|n| n.1.contains("Camera calibration bypassed")),
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -963,7 +995,13 @@ fn framing_only_moves_the_pointer() {
         ("stop", ClientMsg::Stop),
         ("disarm", ClientMsg::Disarm),
         ("mode", SHOTS),
-        ("arm", ClientMsg::ArmStudio { ignore_door: false }),
+        (
+            "arm",
+            ClientMsg::ArmStudio {
+                ignore_door: false,
+                ignore_calibration: false,
+            },
+        ),
     ];
     for (what, end) in ends {
         let mut p = Play::studio();

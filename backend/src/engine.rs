@@ -726,11 +726,23 @@ impl Engine {
                     None => self.arm(Mode::Shots, ignore_door, now),
                 }
             }
-            ClientMsg::ArmStudio { ignore_door } => {
+            ClientMsg::ArmStudio {
+                ignore_door,
+                ignore_calibration,
+            } => {
                 self.disarm();
-                match self.cannot_arm_studio(ignore_door, now) {
+                match self.cannot_arm_studio(ignore_door, ignore_calibration, now) {
                     Some(reason) => self.notify(Level::Warning, reason),
-                    None => self.arm(Mode::Studio, ignore_door, now),
+                    None => {
+                        self.arm(Mode::Studio, ignore_door, now);
+                        if ignore_calibration && self.camera.is_none() {
+                            self.notify(
+                                Level::Warning,
+                                "Camera calibration bypassed. Align the workpiece with the red pointer frame before pressing the pedal."
+                                    .into(),
+                            );
+                        }
+                    }
                 }
             }
             ClientMsg::Frame { polygon, polygons } => {
@@ -835,10 +847,15 @@ impl Engine {
         }
     }
 
-    fn cannot_arm_studio(&self, ignore_door: bool, now: Instant) -> Option<String> {
+    fn cannot_arm_studio(
+        &self,
+        ignore_door: bool,
+        ignore_calibration: bool,
+        now: Instant,
+    ) -> Option<String> {
         let reason = if self.workspace != WorkspaceMode::Studio {
             "Switch to the Studio first."
-        } else if self.camera.is_none() {
+        } else if self.camera.is_none() && !ignore_calibration {
             "Calibrate the camera first."
         } else if !self.machine.connected {
             "The laser is not connected."

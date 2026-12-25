@@ -469,7 +469,10 @@ const ARTWORK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" h
 async fn a_drawing_becomes_marks_where_it_was_put() {
     let dir = tempfile::tempdir().unwrap();
     let bed = Bed(start(&config(dir.path()), true).unwrap());
-    let arm = ClientMsg::ArmStudio { ignore_door: false };
+    let arm = ClientMsg::ArmStudio {
+        ignore_door: false,
+        ignore_calibration: false,
+    };
     let all_marks = || {
         let board = &bed.0.bench.as_ref().unwrap().board;
         board.lock().marks.clone()

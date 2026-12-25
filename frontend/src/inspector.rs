@@ -550,6 +550,7 @@ fn op_editor(p: &OpEditorProps) -> Html {
 #[function_component(InspectorPanel)]
 pub fn inspector_panel(p: &Props) -> Html {
     let ignore_door = use_state(|| false);
+    let ignore_calibration = use_state(|| false);
     let show_sim = use_state(|| true);
 
     let editor = &p.editor;
@@ -1061,8 +1062,13 @@ pub fn inspector_panel(p: &Props) -> Html {
     });
 
     let valid_to_arm = preview.is_some_and(|pr| pr.valid_to_arm);
-    let can_arm =
-        connected && calibrated && valid_to_arm && (!door_open || *ignore_door) && fault.is_none();
+    let bypass_cal = !calibrated && *ignore_calibration;
+    let has_fault = fault.is_some();
+    let can_arm = connected
+        && (calibrated || bypass_cal)
+        && valid_to_arm
+        && (!door_open || *ignore_door)
+        && !has_fault;
 
     let frame_mode = editor.frame_mode;
     let item_count = editor.printable_item_bounds().len();
@@ -1104,12 +1110,24 @@ pub fn inspector_panel(p: &Props) -> Html {
     let on_arm = {
         let send = p.send.clone();
         let ign = *ignore_door;
+        let ign_cal = bypass_cal;
         Callback::from(move |_| {
             if armed {
                 send.emit(ClientMsg::Disarm);
             } else {
-                send.emit(ClientMsg::ArmStudio { ignore_door: ign });
+                send.emit(ClientMsg::ArmStudio {
+                    ignore_door: ign,
+                    ignore_calibration: ign_cal,
+                });
             }
+        })
+    };
+
+    let on_calibrate = {
+        let send = p.send.clone();
+        let ign = *ignore_door;
+        Callback::from(move |_| {
+            send.emit(ClientMsg::Calibrate { ignore_door: ign });
         })
     };
 
@@ -1257,6 +1275,31 @@ pub fn inspector_panel(p: &Props) -> Html {
                         </button>
                     </div>
 
+                    if !calibrated && !armed {
+                        <div class="cal-bypass-row">
+                            <button
+                                type="button"
+                                class={classes!("cal-bypass-btn", bypass_cal.then_some("active"))}
+                                onclick={Callback::from({
+                                    let ignore_calibration = ignore_calibration.clone();
+                                    move |_| ignore_calibration.set(!*ignore_calibration)
+                                })}
+                                title="Allow arming Studio without camera calibration (align workpiece using Red Frame)"
+                            >
+                                { if bypass_cal { "✓ Calibration Bypassed" } else { "Bypass Calibration" } }
+                            </button>
+                            <button
+                                type="button"
+                                class="cal-run-btn"
+                                disabled={!connected || has_fault}
+                                onclick={on_calibrate}
+                                title="Arm foot pedal to mark 80 calibration dots on flat scrap"
+                            >
+                                { "Calibrate (80 dots)" }
+                            </button>
+                        </div>
+                    }
+
                     if door_open && !armed {
                         <label class="check-field door-override">
                             <input
@@ -1281,12 +1324,14 @@ pub fn inspector_panel(p: &Props) -> Html {
                                 "Disarm Pedal"
                             } else if !connected {
                                 "Laser Disconnected"
-                            } else if !calibrated {
-                                "Calibrate Camera First"
+                            } else if !calibrated && !bypass_cal {
+                                "Calibrate or Bypass to Arm"
                             } else if !valid_to_arm {
                                 "Fix Artwork Before Arming"
                             } else if door_open && !*ignore_door {
                                 "Close Door to Arm"
+                            } else if bypass_cal {
+                                "Arm Foot Pedal (Uncalibrated)"
                             } else {
                                 "Arm Foot Pedal"
                             }
