@@ -466,10 +466,27 @@ fn op_editor(p: &OpEditorProps) -> Html {
                     <label class="num-field">
                         <span>{ "Passes" }</span>
                         <NumberField step="1" min="1" max="20" decimals={Some(0)} value={f64::from(pen.passes)}
+                            on_live={Some(Callback::from({
+                                let cb = cb_passes.clone();
+                                move |v: f64| {
+                                    let rounded = v.round();
+                                    if (1.0..=20.0).contains(&rounded) {
+                                        let passes = rounded as u8;
+                                        if passes != op.pen.passes {
+                                            let mut n = op;
+                                            n.pen.passes = passes;
+                                            cb.emit(n);
+                                        }
+                                    }
+                                }
+                            }))}
                             on_commit={Callback::from(move |v: f64| {
-                                let mut n = op;
-                                n.pen.passes = v.round().clamp(1.0, 20.0) as u8;
-                                cb_passes.emit(n);
+                                let passes = v.round().clamp(1.0, 20.0) as u8;
+                                if passes != op.pen.passes {
+                                    let mut n = op;
+                                    n.pen.passes = passes;
+                                    cb_passes.emit(n);
+                                }
                             })} />
                     </label>
                 </div>
@@ -1235,11 +1252,23 @@ pub fn inspector_panel(p: &Props) -> Html {
                     }
                 </div>
                 if let Some(pr) = preview {
-                    <div class="preflight-stats">
-                        <div><dt>{ "Strokes" }</dt><dd>{ pr.total_strokes }</dd></div>
-                        <div><dt>{ "Curves" }</dt><dd>{ pr.total_polylines }</dd></div>
-                        <div><dt>{ "Passes" }</dt><dd>{ pr.passes.len() }</dd></div>
-                    </div>
+                    {{
+                        let total_passes: usize =
+                            pr.passes.iter().map(|p| usize::from(p.passes)).sum();
+                        let pass_tip = pr
+                            .passes
+                            .iter()
+                            .map(|p| format!("{}: {}×", p.op_badge, p.passes))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        html! {
+                            <div class="preflight-stats">
+                                <div><dt>{ "Strokes" }</dt><dd>{ pr.total_strokes }</dd></div>
+                                <div><dt>{ "Curves" }</dt><dd>{ pr.total_polylines }</dd></div>
+                                <div title={pass_tip}><dt>{ "Passes" }</dt><dd>{ total_passes }</dd></div>
+                            </div>
+                        }
+                    }}
                     { thermal_banner }
                     if !pr.out_of_field.is_empty() {
                         <p class="warn-line">{ format!("⚠ {} object(s) extend outside the 69×69 mm field.", pr.out_of_field.len()) }</p>

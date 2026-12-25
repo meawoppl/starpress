@@ -57,7 +57,7 @@ pub struct Compiled {
     pub version: u64,
     pub orientation: BedOrientation,
     pub doc_name: String,
-    /// How much there is of each, for the history. Repetitions do not count.
+    /// Total scheduled passes (including repetitions and Z layers) plus single-pass geometry counts, for the history.
     pub passes: usize,
     pub strokes: usize,
     pub polylines: usize,
@@ -365,14 +365,20 @@ pub fn ready(doc: &Document, orientation: BedOrientation, job: CompiledJob) -> C
             total_seconds += z_move_seconds(total_pulses as i32);
         }
         flush(&mut pending, &mut steps, &mut lists, &mut total_seconds)?;
+        let total_passes: usize = planned
+            .iter()
+            .map(|p| usize::from(p.group.pen.passes) * usize::from(p.z_layers()))
+            .sum();
         let groups: Vec<StudioGroup> = planned.into_iter().map(|p| p.group).collect();
-        Ok((groups, lists, steps, total_seconds))
+        Ok((groups, total_passes, lists, steps, total_seconds))
     });
     let mut preview = job.preview;
     preview.doc_version = doc.version;
-    let (groups, lists, steps, total_seconds) = match built {
-        Ok((groups, lists, steps, total_seconds)) if preview.valid_to_arm && !lists.is_empty() => {
-            (groups, lists, steps, total_seconds)
+    let (groups, total_passes, lists, steps, total_seconds) = match built {
+        Ok((groups, total_passes, lists, steps, total_seconds))
+            if preview.valid_to_arm && !lists.is_empty() =>
+        {
+            (groups, total_passes, lists, steps, total_seconds)
         }
         built => {
             preview.valid_to_arm = false;
@@ -394,7 +400,7 @@ pub fn ready(doc: &Document, orientation: BedOrientation, job: CompiledJob) -> C
         version: doc.version,
         orientation,
         doc_name: doc.name.clone(),
-        passes: groups.len(),
+        passes: total_passes,
         strokes: groups.iter().map(|g| g.strokes.len()).sum(),
         polylines: groups.iter().map(|g| g.polylines.len()).sum(),
         lists,
@@ -653,6 +659,65 @@ mod tests {
         assert_eq!(compiled.steps[3], StudioStep::MoveZ { pulses: -200 });
         assert!(matches!(compiled.steps[4], StudioStep::Mark(_)));
         assert_eq!(compiled.steps[5], StudioStep::ReturnZSurface);
+        assert_eq!(compiled.passes, 3);
+    }
+
+    #[test]
+    fn fill_multi_pass_repeats_laser_lists_and_counts_passes() {
+        let make_doc = |passes: u8| {
+            let mut doc = Document::new("fill-multi");
+            let mut op = shared::LaserOp {
+                enabled: true,
+                kind: shared::OpKind::Fill(shared::FillParams {
+                    pitch_mm: 0.5,
+                    ..shared::FillParams::default()
+                }),
+                pen: LaserPen::cf_white(),
+            };
+            op.pen.passes = passes;
+            let id = doc.alloc_id();
+            doc.objects.push(shared::SceneObject {
+                id,
+                name: "Pad".into(),
+                parent: None,
+                visible: true,
+                locked: false,
+                order: 0,
+                transform: shared::Transform2D::default(),
+                kind: ObjectKind::Primitive(shared::PrimitiveShape::Rect {
+                    width: 8.0,
+                    height: 4.0,
+                    corner_radius: 0.0,
+                }),
+                op: shared::OpBinding::Custom(op),
+                swatch_color: None,
+            });
+            doc
+        };
+
+        let one = compile(
+            &make_doc(1),
+            BedOrientation::default(),
+            &Loaded(HashMap::new()),
+        );
+        let four = compile(
+            &make_doc(4),
+            BedOrientation::default(),
+            &Loaded(HashMap::new()),
+        );
+        assert_eq!(one.refusal(), None);
+        assert_eq!(four.refusal(), None);
+        assert_eq!(one.passes, 1);
+        assert_eq!(four.passes, 4);
+        assert_eq!(one.preview.passes[0].passes, 1);
+        assert_eq!(four.preview.passes[0].passes, 4);
+        assert!(four.lists.len() >= one.lists.len() * 4);
+        assert!(
+            four.preview.total_seconds > one.preview.total_seconds * 3.5,
+            "1-pass={}s, 4-pass={}s",
+            one.preview.total_seconds,
+            four.preview.total_seconds
+        );
     }
 
     #[test]

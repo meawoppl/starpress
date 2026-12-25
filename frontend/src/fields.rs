@@ -119,8 +119,10 @@ pub fn number_field(p: &NumberFieldProps) -> Html {
     };
 
     let onchange = {
+        let dirty = dirty.clone();
         let commit_now = commit_now.clone();
         Callback::from(move |_: Event| {
+            *dirty.borrow_mut() = true;
             commit_now();
         })
     };
@@ -241,8 +243,10 @@ pub fn text_field(p: &TextFieldProps) -> Html {
     };
 
     let onchange = {
+        let dirty = dirty.clone();
         let commit_now = commit_now.clone();
         Callback::from(move |_: Event| {
+            *dirty.borrow_mut() = true;
             commit_now();
         })
     };

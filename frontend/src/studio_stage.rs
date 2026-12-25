@@ -760,26 +760,42 @@ fn render_hover_highlight(doc: &Document, hovered: Option<HoverTarget>, inv_scal
     }
 }
 
+fn format_sim_pass_badge(badge: &str, rep: usize, total_reps: usize) -> String {
+    if total_reps > 1 {
+        format!("{badge} ({rep}/{total_reps})")
+    } else {
+        badge.to_string()
+    }
+}
+
 /// Renders an animated cut-order simulation overlay at progress `t` in `0.0..=1.0`.
 /// Returns `(svg_overlay, active_pass_badge)`.
 fn build_playback_overlay(pr: &ToolpathPreview, t: f64, inv_scale: f64) -> (Html, Option<String>) {
-    let mut segs: Vec<(Point, Point, &str)> = Vec::new();
+    struct PassGeom<'a> {
+        badge: &'a str,
+        reps: usize,
+        segs: Vec<(Point, Point, f64)>,
+        pass_len: f64,
+    }
+
+    let mut groups: Vec<PassGeom<'_>> = Vec::new();
     let mut total_len = 0.0_f64;
     for pass in &pr.passes {
-        let badge = pass.op_badge.as_str();
+        let mut segs = Vec::new();
+        let mut pass_len = 0.0_f64;
         for s in &pass.strokes {
             let d = s.from.distance(s.to);
             if d > 1e-6 {
-                total_len += d;
-                segs.push((s.from, s.to, badge));
+                pass_len += d;
+                segs.push((s.from, s.to, d));
             }
         }
         for pl in &pass.polylines {
             for w in pl.points.windows(2) {
                 let d = w[0].distance(w[1]);
                 if d > 1e-6 {
-                    total_len += d;
-                    segs.push((w[0], w[1], badge));
+                    pass_len += d;
+                    segs.push((w[0], w[1], d));
                 }
             }
             if pl.closed && pl.points.len() >= 2 {
@@ -787,13 +803,23 @@ fn build_playback_overlay(pr: &ToolpathPreview, t: f64, inv_scale: f64) -> (Html
                 let b = pl.points[0];
                 let d = a.distance(b);
                 if d > 1e-6 {
-                    total_len += d;
-                    segs.push((a, b, badge));
+                    pass_len += d;
+                    segs.push((a, b, d));
                 }
             }
         }
+        if !segs.is_empty() && pass_len > 1e-6 {
+            let reps = usize::from(pass.passes).max(1);
+            total_len += pass_len * reps as f64;
+            groups.push(PassGeom {
+                badge: pass.op_badge.as_str(),
+                reps,
+                segs,
+                pass_len,
+            });
+        }
     }
-    if segs.is_empty() || total_len <= 1e-6 {
+    if groups.is_empty() || total_len <= 1e-6 {
         return (Html::default(), None);
     }
 
@@ -801,30 +827,50 @@ fn build_playback_overlay(pr: &ToolpathPreview, t: f64, inv_scale: f64) -> (Html
     let mut acc = 0.0_f64;
     let mut done_d = String::new();
     let mut todo_d = String::new();
-    let mut head = segs[0].0;
-    let mut active_badge = segs[0].2.to_string();
+    let mut head = groups[0].segs[0].0;
+    let mut active_badge = format_sim_pass_badge(groups[0].badge, 1, groups[0].reps);
     let mut found_head = false;
 
-    for &(a, b, badge) in &segs {
-        let len = a.distance(b);
-        if acc + len <= target {
-            let _ = write!(done_d, "M{:.2} {:.2}L{:.2} {:.2}", a.x, a.y, b.x, b.y);
-            head = b;
-            active_badge = badge.to_string();
-        } else if !found_head {
-            let frac = ((target - acc) / len).clamp(0.0, 1.0);
-            let mid = Point::new(a.x + (b.x - a.x) * frac, a.y + (b.y - a.y) * frac);
-            if frac > 1e-4 {
-                let _ = write!(done_d, "M{:.2} {:.2}L{:.2} {:.2}", a.x, a.y, mid.x, mid.y);
+    for g in &groups {
+        let group_len = g.pass_len * g.reps as f64;
+        if acc + group_len <= target {
+            for &(a, b, _) in &g.segs {
+                let _ = write!(done_d, "M{:.2} {:.2}L{:.2} {:.2}", a.x, a.y, b.x, b.y);
+                head = b;
             }
-            let _ = write!(todo_d, "M{:.2} {:.2}L{:.2} {:.2}", mid.x, mid.y, b.x, b.y);
-            head = mid;
-            active_badge = badge.to_string();
+            active_badge = format_sim_pass_badge(g.badge, g.reps, g.reps);
+        } else if !found_head {
+            let within_group = (target - acc).clamp(0.0, group_len);
+            let rep_idx = ((within_group / g.pass_len).floor() as usize).min(g.reps - 1);
+            let rep_target = (within_group - rep_idx as f64 * g.pass_len).clamp(0.0, g.pass_len);
+            active_badge = format_sim_pass_badge(g.badge, rep_idx + 1, g.reps);
+            let mut rep_acc = 0.0_f64;
+            let mut split_done = false;
+            for &(a, b, len) in &g.segs {
+                if rep_acc + len <= rep_target {
+                    let _ = write!(done_d, "M{:.2} {:.2}L{:.2} {:.2}", a.x, a.y, b.x, b.y);
+                    head = b;
+                } else if !split_done {
+                    let frac = ((rep_target - rep_acc) / len).clamp(0.0, 1.0);
+                    let mid = Point::new(a.x + (b.x - a.x) * frac, a.y + (b.y - a.y) * frac);
+                    if frac > 1e-4 {
+                        let _ = write!(done_d, "M{:.2} {:.2}L{:.2} {:.2}", a.x, a.y, mid.x, mid.y);
+                    }
+                    let _ = write!(todo_d, "M{:.2} {:.2}L{:.2} {:.2}", mid.x, mid.y, b.x, b.y);
+                    head = mid;
+                    split_done = true;
+                } else {
+                    let _ = write!(todo_d, "M{:.2} {:.2}L{:.2} {:.2}", a.x, a.y, b.x, b.y);
+                }
+                rep_acc += len;
+            }
             found_head = true;
         } else {
-            let _ = write!(todo_d, "M{:.2} {:.2}L{:.2} {:.2}", a.x, a.y, b.x, b.y);
+            for &(a, b, _) in &g.segs {
+                let _ = write!(todo_d, "M{:.2} {:.2}L{:.2} {:.2}", a.x, a.y, b.x, b.y);
+            }
         }
-        acc += len;
+        acc += group_len;
     }
 
     let r_outer = 11.0 * inv_scale;
@@ -2699,5 +2745,32 @@ mod tests {
         assert_eq!(combined[1].d.matches('M').count(), 2);
         assert!(!combined[2].closed);
         assert_eq!(combined[2].d.matches('Z').count(), 0);
+    }
+
+    #[test]
+    fn playback_overlay_repeats_multi_pass_fill() {
+        let pr = ToolpathPreview {
+            passes: vec![shared::PreviewPass {
+                label: "Rect · Fill".into(),
+                op_badge: "F1".into(),
+                color: Rgba::rgb(255, 255, 255),
+                passes: 4,
+                seconds: 4.0,
+                strokes: vec![shared::PreviewStroke {
+                    from: Point::new(0.0, 0.0),
+                    to: Point::new(10.0, 0.0),
+                }],
+                polylines: vec![],
+            }],
+            ..ToolpathPreview::default()
+        };
+        let (_, b1) = build_playback_overlay(&pr, 0.10, 1.0);
+        let (_, b2) = build_playback_overlay(&pr, 0.35, 1.0);
+        let (_, b3) = build_playback_overlay(&pr, 0.65, 1.0);
+        let (_, b4) = build_playback_overlay(&pr, 0.90, 1.0);
+        assert_eq!(b1.as_deref(), Some("F1 (1/4)"));
+        assert_eq!(b2.as_deref(), Some("F1 (2/4)"));
+        assert_eq!(b3.as_deref(), Some("F1 (3/4)"));
+        assert_eq!(b4.as_deref(), Some("F1 (4/4)"));
     }
 }
