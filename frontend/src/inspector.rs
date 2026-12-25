@@ -1,6 +1,7 @@
 //! Right Figma-style Inspector + Machine Preflight / Red-Pointer Frame / Arm / Simulator dock.
 
 use crate::editor::{on_act, resolved_or_default, AlignKind, EditorAction, EditorState, FrameMode};
+use crate::fields::{ColorField, NumberField, TextAreaField, TextField};
 use crate::link::State;
 use shared::{
     ClientMsg, ColorRule, ContourParams, CutParams, DitherMode, FillParams, LaserOp,
@@ -8,7 +9,7 @@ use shared::{
     RasterParams, Rgba, ThermalRisk,
 };
 use wasm_bindgen::JsCast;
-use web_sys::{HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement};
+use web_sys::{HtmlInputElement, HtmlSelectElement};
 use yew::prelude::*;
 
 #[derive(Properties, PartialEq)]
@@ -16,33 +17,6 @@ pub struct Props {
     pub state: UseReducerHandle<State>,
     pub editor: UseReducerHandle<EditorState>,
     pub send: Callback<ClientMsg>,
-}
-
-fn parse_f64(e: &Event) -> Option<f64> {
-    e.target()?
-        .dyn_into::<HtmlInputElement>()
-        .ok()?
-        .value()
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite())
-}
-
-fn parse_u32(e: &Event) -> Option<u32> {
-    e.target()?
-        .dyn_into::<HtmlInputElement>()
-        .ok()?
-        .value()
-        .trim()
-        .parse::<u32>()
-        .ok()
-}
-
-fn input_str(e: &Event) -> String {
-    e.target()
-        .and_then(|t| t.dyn_into::<HtmlInputElement>().ok())
-        .map_or_default(|i| i.value())
 }
 
 fn select_str(e: &Event) -> String {
@@ -108,18 +82,17 @@ fn op_editor(p: &OpEditorProps) -> Html {
         html! {
             <label class="num-field">
                 <span>{ label }</span>
-                <input
-                    type="number"
+                <NumberField
                     step={step}
                     min={min}
                     max={max}
-                    value={format!("{val:.2}").trim_end_matches('0').trim_end_matches('.').to_string()}
-                    onchange={Callback::from(move |e: Event| {
-                        if let Some(v) = parse_f64(&e) {
-                            let mut next = op;
-                            apply(&mut next, v);
-                            cb.emit(next);
-                        }
+                    decimals={Some(2)}
+                    trim_zeros={true}
+                    value={val}
+                    on_commit={Callback::from(move |v: f64| {
+                        let mut next = op;
+                        apply(&mut next, v);
+                        cb.emit(next);
                     })}
                 />
             </label>
@@ -136,38 +109,32 @@ fn op_editor(p: &OpEditorProps) -> Html {
             let cb6 = p.on_change.clone();
             let cb7 = p.on_change.clone();
             html! {
-                <div class="param-grid">
+                <div key="fill" class="param-grid">
                     <label class="num-field">
                         <span>{ "Pitch mm" }</span>
-                        <input type="number" step="0.01" min="0.02" max="2.0" value={format!("{:.3}", fp.pitch_mm)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Fill(FillParams { pitch_mm: v.clamp(0.02, 2.0), ..fp });
-                                    cb1.emit(n);
-                                }
+                        <NumberField step="0.01" min="0.02" max="2.0" decimals={Some(3)} value={fp.pitch_mm}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Fill(FillParams { pitch_mm: v.clamp(0.02, 2.0), ..fp });
+                                cb1.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Angle °" }</span>
-                        <input type="number" step="5" min="0" max="180" value={format!("{:.1}", fp.angle_deg)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Fill(FillParams { angle_deg: v.rem_euclid(180.0), ..fp });
-                                    cb2.emit(n);
-                                }
+                        <NumberField step="5" min="0" max="180" decimals={Some(1)} value={fp.angle_deg}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Fill(FillParams { angle_deg: v.rem_euclid(180.0), ..fp });
+                                cb2.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Inset mm" }</span>
-                        <input type="number" step="0.02" min="0" max="2.0" value={format!("{:.2}", fp.inset_mm)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Fill(FillParams { inset_mm: v.clamp(0.0, 2.0), ..fp });
-                                    cb3.emit(n);
-                                }
+                        <NumberField step="0.02" min="0" max="2.0" decimals={Some(2)} value={fp.inset_mm}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Fill(FillParams { inset_mm: v.clamp(0.0, 2.0), ..fp });
+                                cb3.emit(n);
                             })} />
                     </label>
                     <label class="check-field">
@@ -189,13 +156,11 @@ fn op_editor(p: &OpEditorProps) -> Html {
                     if fp.cross_hatch {
                         <label class="num-field">
                             <span>{ "Cross °" }</span>
-                            <input type="number" step="5" min="0" max="180" value={format!("{:.1}", fp.cross_angle_deg)}
-                                onchange={Callback::from(move |e: Event| {
-                                    if let Some(v) = parse_f64(&e) {
-                                        let mut n = op;
-                                        n.kind = OpKind::Fill(FillParams { cross_angle_deg: v.rem_euclid(180.0), ..fp });
-                                        cb6.emit(n);
-                                    }
+                            <NumberField step="5" min="0" max="180" decimals={Some(1)} value={fp.cross_angle_deg}
+                                on_commit={Callback::from(move |v: f64| {
+                                    let mut n = op;
+                                    n.kind = OpKind::Fill(FillParams { cross_angle_deg: v.rem_euclid(180.0), ..fp });
+                                    cb6.emit(n);
                                 })} />
                         </label>
                     }
@@ -215,16 +180,14 @@ fn op_editor(p: &OpEditorProps) -> Html {
             let cb2 = p.on_change.clone();
             let cb3 = p.on_change.clone();
             html! {
-                <div class="param-grid">
+                <div key="contour" class="param-grid">
                     <label class="num-field">
                         <span>{ "Kerf mm" }</span>
-                        <input type="number" step="0.01" min="-1.0" max="1.0" value={format!("{:.3}", cp.kerf_offset_mm)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Contour(ContourParams { kerf_offset_mm: v.clamp(-1.0, 1.0), ..cp });
-                                    cb1.emit(n);
-                                }
+                        <NumberField step="0.01" min="-1.0" max="1.0" decimals={Some(3)} value={cp.kerf_offset_mm}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Contour(ContourParams { kerf_offset_mm: v.clamp(-1.0, 1.0), ..cp });
+                                cb1.emit(n);
                             })} />
                     </label>
                     <label class="check-field">
@@ -262,73 +225,61 @@ fn op_editor(p: &OpEditorProps) -> Html {
                 0.0
             };
             html! {
-                <div class="param-grid">
+                <div key="cut" class="param-grid">
                     <label class="num-field">
                         <span>{ "Kerf mm" }</span>
-                        <input type="number" step="0.01" min="-1.0" max="1.0" value={format!("{:.3}", cut.kerf_offset_mm)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Cut(CutParams { kerf_offset_mm: v.clamp(-1.0, 1.0), ..cut });
-                                    cb1.emit(n);
-                                }
+                        <NumberField step="0.01" min="-1.0" max="1.0" decimals={Some(3)} value={cut.kerf_offset_mm}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Cut(CutParams { kerf_offset_mm: v.clamp(-1.0, 1.0), ..cut });
+                                cb1.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Tabs #" }</span>
-                        <input type="number" step="1" min="0" max="12" value={cut.tab_count.to_string()}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_u32(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Cut(CutParams { tab_count: v.min(12) as u8, ..cut });
-                                    cb2.emit(n);
-                                }
+                        <NumberField step="1" min="0" max="12" decimals={Some(0)} value={f64::from(cut.tab_count)}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Cut(CutParams { tab_count: v.round().clamp(0.0, 12.0) as u8, ..cut });
+                                cb2.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Tab mm" }</span>
-                        <input type="number" step="0.2" min="0.2" max="5.0" value={format!("{:.2}", cut.tab_width_mm)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Cut(CutParams { tab_width_mm: v.clamp(0.2, 5.0), ..cut });
-                                    cb3.emit(n);
-                                }
+                        <NumberField step="0.2" min="0.2" max="5.0" decimals={Some(2)} value={cut.tab_width_mm}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Cut(CutParams { tab_width_mm: v.clamp(0.2, 5.0), ..cut });
+                                cb3.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Cooldown ms" }</span>
-                        <input type="number" step="50" min="0" max="5000" value={cut.cooldown_ms.to_string()}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_u32(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Cut(CutParams { cooldown_ms: v.min(5000), ..cut });
-                                    cb4.emit(n);
-                                }
+                        <NumberField step="50" min="0" max="5000" decimals={Some(0)} value={f64::from(cut.cooldown_ms)}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Cut(CutParams { cooldown_ms: v.round().clamp(0.0, 5000.0) as u32, ..cut });
+                                cb4.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Z Cuts (N)" }</span>
-                        <input type="number" step="1" min="1" max="50" value={cut.z_steps.max(1).to_string()}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_u32(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Cut(CutParams { z_steps: v.clamp(1, 50) as u8, ..cut });
-                                    cb7.emit(n);
-                                }
+                        <NumberField step="1" min="1" max="50" decimals={Some(0)} value={f64::from(cut.z_steps.max(1))}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Cut(CutParams { z_steps: v.round().clamp(1.0, 50.0) as u8, ..cut });
+                                cb7.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Z Step ↓ mm" }</span>
-                        <input type="number" step="0.05" min="0.0" max="5.0" value={format!("{:.2}", cut.z_step_mm)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let step = v.clamp(0.0, 5.0);
-                                    let z_steps = if step > 0.0 && cut.z_steps <= 1 { 2 } else { cut.z_steps.max(1) };
-                                    let mut n = op;
-                                    n.kind = OpKind::Cut(CutParams { z_step_mm: step, z_steps, ..cut });
-                                    cb8.emit(n);
-                                }
+                        <NumberField step="0.05" min="0.0" max="5.0" decimals={Some(2)} value={cut.z_step_mm}
+                            on_commit={Callback::from(move |v: f64| {
+                                let step = v.clamp(0.0, 5.0);
+                                let z_steps = if step > 0.0 && cut.z_steps <= 1 { 2 } else { cut.z_steps.max(1) };
+                                let mut n = op;
+                                n.kind = OpKind::Cut(CutParams { z_step_mm: step, z_steps, ..cut });
+                                cb8.emit(n);
                             })} />
                     </label>
                     { if z_active {
@@ -382,16 +333,14 @@ fn op_editor(p: &OpEditorProps) -> Html {
                 DitherMode::GrayscaleLevels => "gray",
             };
             html! {
-                <div class="param-grid">
+                <div key="raster" class="param-grid">
                     <label class="num-field">
                         <span>{ "DPI" }</span>
-                        <input type="number" step="10" min="50" max="600" value={format!("{:.0}", rp.dpi)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Raster(RasterParams { dpi: v.clamp(50.0, 600.0), ..rp });
-                                    cb1.emit(n);
-                                }
+                        <NumberField step="10" min="50" max="600" decimals={Some(0)} value={rp.dpi}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Raster(RasterParams { dpi: v.clamp(50.0, 600.0), ..rp });
+                                cb1.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
@@ -417,24 +366,20 @@ fn op_editor(p: &OpEditorProps) -> Html {
                     </label>
                     <label class="num-field">
                         <span>{ "Bright" }</span>
-                        <input type="number" step="0.1" min="-1" max="1" value={format!("{:.1}", rp.brightness)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Raster(RasterParams { brightness: (v as f32).clamp(-1.0, 1.0), ..rp });
-                                    cb3.emit(n);
-                                }
+                        <NumberField step="0.1" min="-1" max="1" decimals={Some(1)} value={f64::from(rp.brightness)}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Raster(RasterParams { brightness: (v as f32).clamp(-1.0, 1.0), ..rp });
+                                cb3.emit(n);
                             })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Contrast" }</span>
-                        <input type="number" step="0.1" min="-1" max="1" value={format!("{:.1}", rp.contrast)}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_f64(&e) {
-                                    let mut n = op;
-                                    n.kind = OpKind::Raster(RasterParams { contrast: (v as f32).clamp(-1.0, 1.0), ..rp });
-                                    cb4.emit(n);
-                                }
+                        <NumberField step="0.1" min="-1" max="1" decimals={Some(1)} value={f64::from(rp.contrast)}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.kind = OpKind::Raster(RasterParams { contrast: (v as f32).clamp(-1.0, 1.0), ..rp });
+                                cb4.emit(n);
                             })} />
                     </label>
                     <label class="check-field">
@@ -520,13 +465,11 @@ fn op_editor(p: &OpEditorProps) -> Html {
                     { pen_input("Q-Pulse µs", pen.q_us, "1", "1", "49", |o, v| o.pen.q_us = v) }
                     <label class="num-field">
                         <span>{ "Passes" }</span>
-                        <input type="number" step="1" min="1" max="20" value={pen.passes.to_string()}
-                            onchange={Callback::from(move |e: Event| {
-                                if let Some(v) = parse_u32(&e) {
-                                    let mut n = op;
-                                    n.pen.passes = v.clamp(1, 20) as u8;
-                                    cb_passes.emit(n);
-                                }
+                        <NumberField step="1" min="1" max="20" decimals={Some(0)} value={f64::from(pen.passes)}
+                            on_commit={Callback::from(move |v: f64| {
+                                let mut n = op;
+                                n.pen.passes = v.round().clamp(1.0, 20.0) as u8;
+                                cb_passes.emit(n);
                             })} />
                     </label>
                 </div>
@@ -558,35 +501,29 @@ fn op_editor(p: &OpEditorProps) -> Html {
                         { pen_input("Jump mm/s", pen.jump_mm_s, "50", "100", "3000", |o, v| o.pen.jump_mm_s = v) }
                         <label class="num-field">
                             <span>{ "Jump µs" }</span>
-                            <input type="number" step="10" min="50" max="2000" value={pen.jump_delay_us.to_string()}
-                                onchange={Callback::from(move |e: Event| {
-                                    if let Some(v) = parse_u32(&e) {
-                                        let mut n = op;
-                                        n.pen.jump_delay_us = v.clamp(50, 2000);
-                                        cb_jdelay.emit(n);
-                                    }
+                            <NumberField step="10" min="50" max="2000" decimals={Some(0)} value={f64::from(pen.jump_delay_us)}
+                                on_commit={Callback::from(move |v: f64| {
+                                    let mut n = op;
+                                    n.pen.jump_delay_us = v.round().clamp(50.0, 2000.0) as u32;
+                                    cb_jdelay.emit(n);
                                 })} />
                         </label>
                         <label class="num-field">
                             <span>{ "End µs" }</span>
-                            <input type="number" step="10" min="0" max="2000" value={pen.mark_end_delay_us.to_string()}
-                                onchange={Callback::from(move |e: Event| {
-                                    if let Some(v) = parse_u32(&e) {
-                                        let mut n = op;
-                                        n.pen.mark_end_delay_us = v.min(2000);
-                                        cb_mdelay.emit(n);
-                                    }
+                            <NumberField step="10" min="0" max="2000" decimals={Some(0)} value={f64::from(pen.mark_end_delay_us)}
+                                on_commit={Callback::from(move |v: f64| {
+                                    let mut n = op;
+                                    n.pen.mark_end_delay_us = v.round().clamp(0.0, 2000.0) as u32;
+                                    cb_mdelay.emit(n);
                                 })} />
                         </label>
                         <label class="num-field">
                             <span>{ "Corner µs" }</span>
-                            <input type="number" step="10" min="0" max="1000" value={pen.corner_delay_us.to_string()}
-                                onchange={Callback::from(move |e: Event| {
-                                    if let Some(v) = parse_u32(&e) {
-                                        let mut n = op;
-                                        n.pen.corner_delay_us = v.min(1000);
-                                        cb_cdelay.emit(n);
-                                    }
+                            <NumberField step="10" min="0" max="1000" decimals={Some(0)} value={f64::from(pen.corner_delay_us)}
+                                on_commit={Callback::from(move |v: f64| {
+                                    let mut n = op;
+                                    n.pen.corner_delay_us = v.round().clamp(0.0, 1000.0) as u32;
+                                    cb_cdelay.emit(n);
                                 })} />
                         </label>
                     </div>
@@ -619,7 +556,7 @@ pub fn inspector_panel(p: &Props) -> Html {
         let r_op = rule.clone();
         let rid = rule.id;
         html! {
-            <section class="dock-card">
+            <section key={format!("rule-{}", rule.id)} class="dock-card">
                 <div class="dock-head">
                     <h3>{ "Color Rule" }</h3>
                     <button class="tiny-btn danger-outline"
@@ -630,32 +567,32 @@ pub fn inspector_panel(p: &Props) -> Html {
                 <div class="param-grid">
                     <label class="num-field span2">
                         <span>{ "Name" }</span>
-                        <input type="text" value={rule.name.clone()} onchange={Callback::from({
+                        <TextField value={rule.name.clone()} on_commit={Callback::from({
                             let editor = editor.clone();
-                            move |e: Event| {
+                            move |val: String| {
                                 let mut next = r_name.clone();
-                                next.name = input_str(&e);
+                                next.name = val;
                                 editor.dispatch(EditorAction::UpdateColorRule(next));
                             }
                         })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Badge" }</span>
-                        <input type="text" maxlength="4" value={rule.badge.clone()} onchange={Callback::from({
+                        <TextField maxlength="4" value={rule.badge.clone()} on_commit={Callback::from({
                             let editor = editor.clone();
-                            move |e: Event| {
+                            move |val: String| {
                                 let mut next = r_badge.clone();
-                                next.badge = input_str(&e);
+                                next.badge = val;
                                 editor.dispatch(EditorAction::UpdateColorRule(next));
                             }
                         })} />
                     </label>
                     <label class="num-field">
                         <span>{ "Color" }</span>
-                        <input type="color" value={rule.color.hex()} onchange={Callback::from({
+                        <ColorField value={rule.color.hex()} on_commit={Callback::from({
                             let editor = editor.clone();
-                            move |e: Event| {
-                                if let Some(c) = Rgba::from_hex(&input_str(&e)) {
+                            move |hex: String| {
+                                if let Some(c) = Rgba::from_hex(&hex) {
                                     let mut next = r_color.clone();
                                     next.color = c;
                                     editor.dispatch(EditorAction::UpdateColorRule(next));
@@ -726,32 +663,28 @@ pub fn inspector_panel(p: &Props) -> Html {
                     <div class="param-grid">
                         <label class="num-field">
                             <span>{ "X mm" }</span>
-                            <input type="number" step="0.5" disabled={locked} value={format!("{:.2}", c.x)} onchange={Callback::from({
+                            <NumberField step="0.5" disabled={locked} decimals={Some(2)} value={c.x} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(nx) = parse_f64(&e) {
-                                        editor.dispatch(EditorAction::NudgeSelected(nx - c.x, 0.0));
-                                    }
+                                move |nx: f64| {
+                                    editor.dispatch(EditorAction::NudgeSelected(nx - c.x, 0.0));
                                 }
                             })} />
                         </label>
                         <label class="num-field">
                             <span>{ "Y mm" }</span>
-                            <input type="number" step="0.5" disabled={locked} value={format!("{:.2}", c.y)} onchange={Callback::from({
+                            <NumberField step="0.5" disabled={locked} decimals={Some(2)} value={c.y} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(ny) = parse_f64(&e) {
-                                        editor.dispatch(EditorAction::NudgeSelected(0.0, ny - c.y));
-                                    }
+                                move |ny: f64| {
+                                    editor.dispatch(EditorAction::NudgeSelected(0.0, ny - c.y));
                                 }
                             })} />
                         </label>
                         <label class="num-field">
                             <span>{ "W mm" }</span>
-                            <input type="number" step="0.5" min="0.5" disabled={locked} value={format!("{:.2}", w)} onchange={Callback::from({
+                            <NumberField step="0.5" min="0.5" disabled={locked} decimals={Some(2)} value={w} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(nw) = parse_f64(&e).filter(|&v| v >= 0.5 && w > 0.05) {
+                                move |nw: f64| {
+                                    if nw >= 0.5 && w > 0.05 {
                                         let mut nxf = xf;
                                         nxf.sx *= nw / w;
                                         editor.dispatch(EditorAction::SetObjectTransform(target_id, nxf));
@@ -761,10 +694,10 @@ pub fn inspector_panel(p: &Props) -> Html {
                         </label>
                         <label class="num-field">
                             <span>{ "H mm" }</span>
-                            <input type="number" step="0.5" min="0.5" disabled={locked} value={format!("{:.2}", h)} onchange={Callback::from({
+                            <NumberField step="0.5" min="0.5" disabled={locked} decimals={Some(2)} value={h} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(nh) = parse_f64(&e).filter(|&v| v >= 0.5 && h > 0.05) {
+                                move |nh: f64| {
+                                    if nh >= 0.5 && h > 0.05 {
                                         let mut nxf = xf;
                                         nxf.sy *= nh / h;
                                         editor.dispatch(EditorAction::SetObjectTransform(target_id, nxf));
@@ -774,14 +707,12 @@ pub fn inspector_panel(p: &Props) -> Html {
                         </label>
                         <label class="num-field">
                             <span>{ "Rot °" }</span>
-                            <input type="number" step="5" disabled={locked} value={format!("{:.1}", rot_deg)} onchange={Callback::from({
+                            <NumberField step="5" disabled={locked} decimals={Some(1)} value={rot_deg} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(deg) = parse_f64(&e) {
-                                        let mut nxf = xf;
-                                        nxf.rotate_around(c, deg.to_radians() - xf.rotation);
-                                        editor.dispatch(EditorAction::SetObjectTransform(target_id, nxf));
-                                    }
+                                move |deg: f64| {
+                                    let mut nxf = xf;
+                                    nxf.rotate_around(c, deg.to_radians() - xf.rotation);
+                                    editor.dispatch(EditorAction::SetObjectTransform(target_id, nxf));
                                 }
                             })} />
                         </label>
@@ -813,14 +744,9 @@ pub fn inspector_panel(p: &Props) -> Html {
                     <div class="param-grid">
                         <label class="num-field span2">
                             <span>{ "Text (multi-line)" }</span>
-                            <textarea rows="3" value={t0} onchange={Callback::from({
+                            <TextAreaField rows="3" value={t0} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    let val = e
-                                        .target()
-                                        .and_then(|t| t.dyn_into::<HtmlTextAreaElement>().ok())
-                                        .map(|el| el.value())
-                                        .unwrap_or_default();
+                                move |val: String| {
                                     editor.dispatch(EditorAction::UpdatePrimitive(id, PrimitiveShape::Text {
                                         text: val,
                                         font_size_mm: fs0,
@@ -831,16 +757,14 @@ pub fn inspector_panel(p: &Props) -> Html {
                         </label>
                         <label class="num-field">
                             <span>{ "Size mm" }</span>
-                            <input type="number" step="0.5" min="1" max="50" value={format!("{:.1}", fs0)} onchange={Callback::from({
+                            <NumberField step="0.5" min="1" max="50" decimals={Some(1)} value={fs0} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(v) = parse_f64(&e) {
-                                        editor.dispatch(EditorAction::UpdatePrimitive(id, PrimitiveShape::Text {
-                                            text: t1.clone(),
-                                            font_size_mm: v.clamp(1.0, 50.0),
-                                            letter_spacing: ls0,
-                                        }));
-                                    }
+                                move |v: f64| {
+                                    editor.dispatch(EditorAction::UpdatePrimitive(id, PrimitiveShape::Text {
+                                        text: t1.clone(),
+                                        font_size_mm: v.clamp(1.0, 50.0),
+                                        letter_spacing: ls0,
+                                    }));
                                 }
                             })} />
                         </label>
@@ -859,11 +783,11 @@ pub fn inspector_panel(p: &Props) -> Html {
                     <div class="param-grid">
                         <label class="num-field span2">
                             <span>{ "QR Payload" }</span>
-                            <input type="text" value={p0} onchange={Callback::from({
+                            <TextField value={p0} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
+                                move |val: String| {
                                     editor.dispatch(EditorAction::UpdatePrimitive(id, PrimitiveShape::QrCode {
-                                        payload: input_str(&e),
+                                        payload: val,
                                         size_mm: s0,
                                         invert: i0,
                                     }));
@@ -872,16 +796,14 @@ pub fn inspector_panel(p: &Props) -> Html {
                         </label>
                         <label class="num-field">
                             <span>{ "Size mm" }</span>
-                            <input type="number" step="1" min="4" max="60" value={format!("{:.1}", s0)} onchange={Callback::from({
+                            <NumberField step="1" min="4" max="60" decimals={Some(1)} value={s0} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(v) = parse_f64(&e) {
-                                        editor.dispatch(EditorAction::UpdatePrimitive(id, PrimitiveShape::QrCode {
-                                            payload: p1.clone(),
-                                            size_mm: v.clamp(4.0, 60.0),
-                                            invert: i0,
-                                        }));
-                                    }
+                                move |v: f64| {
+                                    editor.dispatch(EditorAction::UpdatePrimitive(id, PrimitiveShape::QrCode {
+                                        payload: p1.clone(),
+                                        size_mm: v.clamp(4.0, 60.0),
+                                        invert: i0,
+                                    }));
                                 }
                             })} />
                         </label>
@@ -908,15 +830,13 @@ pub fn inspector_panel(p: &Props) -> Html {
                     <div class="param-grid">
                         <label class="num-field">
                             <span>{ "Sides" }</span>
-                            <input type="number" step="1" min="3" max="24" value={s0.to_string()} onchange={Callback::from({
+                            <NumberField step="1" min="3" max="24" decimals={Some(0)} value={f64::from(s0)} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(v) = parse_u32(&e) {
-                                        editor.dispatch(EditorAction::UpdatePrimitive(id, PrimitiveShape::Polygon {
-                                            sides: v.clamp(3, 24),
-                                            radius: r0,
-                                        }));
-                                    }
+                                move |v: f64| {
+                                    editor.dispatch(EditorAction::UpdatePrimitive(id, PrimitiveShape::Polygon {
+                                        sides: v.round().clamp(3.0, 24.0) as u32,
+                                        radius: r0,
+                                    }));
                                 }
                             })} />
                         </label>
@@ -936,24 +856,20 @@ pub fn inspector_panel(p: &Props) -> Html {
                     <div class="param-grid">
                         <label class="num-field">
                             <span>{ "Img W mm" }</span>
-                            <input type="number" step="1" min="1" max="69" value={format!("{:.1}", w0)} onchange={Callback::from({
+                            <NumberField step="1" min="1" max="69" decimals={Some(1)} value={w0} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(nw) = parse_f64(&e) {
-                                        let ratio = h0 / w0.max(0.1);
-                                        editor.dispatch(EditorAction::SetRasterSize(id, nw, (nw * ratio).max(1.0)));
-                                    }
+                                move |nw: f64| {
+                                    let ratio = h0 / w0.max(0.1);
+                                    editor.dispatch(EditorAction::SetRasterSize(id, nw, (nw * ratio).max(1.0)));
                                 }
                             })} />
                         </label>
                         <label class="num-field">
                             <span>{ format!("Img H ({width_px}×{height_px})") }</span>
-                            <input type="number" step="1" min="1" max="69" value={format!("{:.1}", h0)} onchange={Callback::from({
+                            <NumberField step="1" min="1" max="69" decimals={Some(1)} value={h0} on_commit={Callback::from({
                                 let editor = editor.clone();
-                                move |e: Event| {
-                                    if let Some(nh) = parse_f64(&e) {
-                                        editor.dispatch(EditorAction::SetRasterSize(id, w0, nh));
-                                    }
+                                move |nh: f64| {
+                                    editor.dispatch(EditorAction::SetRasterSize(id, w0, nh));
                                 }
                             })} />
                         </label>
@@ -971,7 +887,7 @@ pub fn inspector_panel(p: &Props) -> Html {
             .unwrap_or_default();
 
         html! {
-            <section class="dock-card">
+            <section key={format!("obj-{primary_id}")} class="dock-card">
                 <div class="dock-head">
                     <h3>{
                         if sel_ids.len() == 1 {
@@ -985,10 +901,10 @@ pub fn inspector_panel(p: &Props) -> Html {
                     if let Some(obj) = &primary {
                         <label class="num-field">
                             <span>{ "Name" }</span>
-                            <input type="text" value={obj.name.clone()} onchange={Callback::from({
+                            <TextField value={obj.name.clone()} on_commit={Callback::from({
                                 let editor = editor.clone();
                                 let oid = obj.id;
-                                move |e: Event| editor.dispatch(EditorAction::RenameObject(oid, input_str(&e)))
+                                move |val: String| editor.dispatch(EditorAction::RenameObject(oid, val))
                             })} />
                         </label>
                     }
@@ -1008,16 +924,15 @@ pub fn inspector_panel(p: &Props) -> Html {
 
                 <div class="sub-head">
                     <h4>{ "Laser Operation" }</h4>
-                    <input
-                        type="color"
+                    <ColorField
                         class="inline-swatch"
                         title="Object Swatch Color (for Color Rules)"
                         value={swatch.hex()}
-                        onchange={Callback::from({
+                        on_commit={Callback::from({
                             let editor = editor.clone();
                             let sel_ids = sel_ids.clone();
-                            move |e: Event| {
-                                if let Some(c) = Rgba::from_hex(&input_str(&e)) {
+                            move |hex: String| {
+                                if let Some(c) = Rgba::from_hex(&hex) {
                                     editor.dispatch(EditorAction::SetObjectSwatch(sel_ids.clone(), c));
                                 }
                             }
@@ -1083,13 +998,13 @@ pub fn inspector_panel(p: &Props) -> Html {
         }
     } else {
         html! {
-            <section class="dock-card">
+            <section key="workspace" class="dock-card">
                 <div class="dock-head"><h3>{ "Workspace" }</h3></div>
                 <label class="num-field">
                     <span>{ "Name" }</span>
-                    <input type="text" value={editor.doc.name.clone()} onchange={Callback::from({
+                    <TextField value={editor.doc.name.clone()} on_commit={Callback::from({
                         let editor = editor.clone();
-                        move |e: Event| editor.dispatch(EditorAction::SetDocName(input_str(&e)))
+                        move |val: String| editor.dispatch(EditorAction::SetDocName(val))
                     })} />
                 </label>
                 <p class="hint">

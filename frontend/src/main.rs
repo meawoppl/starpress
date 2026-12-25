@@ -1,5 +1,6 @@
 mod drawing;
 mod editor;
+mod fields;
 mod inspector;
 mod layers;
 mod link;

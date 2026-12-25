@@ -1,6 +1,7 @@
 //! Studio Pro modals: Material Test Grid wizard, Saved Projects library, and Shop Run History.
 
 use crate::editor::{EditorAction, EditorState};
+use crate::fields::{NumberField, TextField};
 use crate::link::{Change, State};
 use gloo_net::http::Request;
 use shared::{
@@ -238,18 +239,10 @@ fn test_grid_modal(p: &SubModalProps) -> Html {
 
     let set_num = |f: fn(&mut TestGridRequest, f64)| {
         let req = req.clone();
-        Callback::from(move |e: Event| {
-            if let Ok(v) = e
-                .target_unchecked_into::<HtmlInputElement>()
-                .value()
-                .parse::<f64>()
-            {
-                if v.is_finite() {
-                    let mut next = (*req).clone();
-                    f(&mut next, v);
-                    req.set(next);
-                }
-            }
+        Callback::from(move |v: f64| {
+            let mut next = (*req).clone();
+            f(&mut next, v);
+            req.set(next);
         })
     };
 
@@ -269,14 +262,25 @@ fn test_grid_modal(p: &SubModalProps) -> Html {
 
                 <label class="field-wide">
                     <span>{ "Grid Name" }</span>
-                    <input type="text" value={req.name.clone()} onchange={{
-                        let req = req.clone();
-                        Callback::from(move |e: Event| {
-                            let mut next = (*req).clone();
-                            next.name = e.target_unchecked_into::<HtmlInputElement>().value();
-                            req.set(next);
-                        })
-                    }} />
+                    <TextField
+                        value={req.name.clone()}
+                        on_live={{
+                            let req = req.clone();
+                            Callback::from(move |v: String| {
+                                let mut next = (*req).clone();
+                                next.name = v;
+                                req.set(next);
+                            })
+                        }}
+                        on_commit={{
+                            let req = req.clone();
+                            Callback::from(move |v: String| {
+                                let mut next = (*req).clone();
+                                next.name = v;
+                                req.set(next);
+                            })
+                        }}
+                    />
                 </label>
 
                 <div class="modal-grid2">
@@ -303,9 +307,9 @@ fn test_grid_modal(p: &SubModalProps) -> Html {
                             </select>
                         </label>
                         <div class="xy-grid">
-                            <label><span>{ "Min" }</span><input type="number" step="any" value={format!("{}", req.x_min)} onchange={set_num(|r, v| r.x_min = v)} /></label>
-                            <label><span>{ "Max" }</span><input type="number" step="any" value={format!("{}", req.x_max)} onchange={set_num(|r, v| r.x_max = v)} /></label>
-                            <label><span>{ "Cols (1–12)" }</span><input type="number" min="1" max="12" step="1" value={req.cols.to_string()} onchange={set_num(|r, v| r.cols = v.clamp(1.0, 12.0) as u8)} /></label>
+                            <label><span>{ "Min" }</span><NumberField step="any" decimals={None} value={req.x_min} on_live={set_num(|r, v| r.x_min = v)} on_commit={set_num(|r, v| r.x_min = v)} /></label>
+                            <label><span>{ "Max" }</span><NumberField step="any" decimals={None} value={req.x_max} on_live={set_num(|r, v| r.x_max = v)} on_commit={set_num(|r, v| r.x_max = v)} /></label>
+                            <label><span>{ "Cols (1–12)" }</span><NumberField min="1" max="12" step="1" decimals={Some(0)} value={f64::from(req.cols)} on_live={set_num(|r, v| r.cols = v.clamp(1.0, 12.0) as u8)} on_commit={set_num(|r, v| r.cols = v.clamp(1.0, 12.0) as u8)} /></label>
                         </div>
                     </div>
 
@@ -332,20 +336,20 @@ fn test_grid_modal(p: &SubModalProps) -> Html {
                             </select>
                         </label>
                         <div class="xy-grid">
-                            <label><span>{ "Min" }</span><input type="number" step="any" value={format!("{}", req.y_min)} onchange={set_num(|r, v| r.y_min = v)} /></label>
-                            <label><span>{ "Max" }</span><input type="number" step="any" value={format!("{}", req.y_max)} onchange={set_num(|r, v| r.y_max = v)} /></label>
-                            <label><span>{ "Rows (1–12)" }</span><input type="number" min="1" max="12" step="1" value={req.rows.to_string()} onchange={set_num(|r, v| r.rows = v.clamp(1.0, 12.0) as u8)} /></label>
+                            <label><span>{ "Min" }</span><NumberField step="any" decimals={None} value={req.y_min} on_live={set_num(|r, v| r.y_min = v)} on_commit={set_num(|r, v| r.y_min = v)} /></label>
+                            <label><span>{ "Max" }</span><NumberField step="any" decimals={None} value={req.y_max} on_live={set_num(|r, v| r.y_max = v)} on_commit={set_num(|r, v| r.y_max = v)} /></label>
+                            <label><span>{ "Rows (1–12)" }</span><NumberField min="1" max="12" step="1" decimals={Some(0)} value={f64::from(req.rows)} on_live={set_num(|r, v| r.rows = v.clamp(1.0, 12.0) as u8)} on_commit={set_num(|r, v| r.rows = v.clamp(1.0, 12.0) as u8)} /></label>
                         </div>
                     </div>
                 </div>
 
                 <div class="xy-grid">
-                    <label><span>{ "Cell mm" }</span><input type="number" step="0.5" min="2" max="20" value={format!("{:.1}", req.cell_mm)} onchange={set_num(|r, v| r.cell_mm = v.clamp(2.0, 20.0))} /></label>
-                    <label><span>{ "Gap mm" }</span><input type="number" step="0.5" min="0.5" max="10" value={format!("{:.1}", req.gap_mm)} onchange={set_num(|r, v| r.gap_mm = v.clamp(0.5, 10.0))} /></label>
-                    <label><span>{ "Base Speed" }</span><input type="number" step="25" value={format!("{:.0}", req.base_pen.speed_mm_s)} onchange={set_num(|r, v| r.base_pen.speed_mm_s = v)} /></label>
-                    <label><span>{ "Base kHz" }</span><input type="number" step="5" value={format!("{:.0}", req.base_pen.khz)} onchange={set_num(|r, v| r.base_pen.khz = v)} /></label>
-                    <label><span>{ "Base Q µs" }</span><input type="number" step="1" value={format!("{:.1}", req.base_pen.q_us)} onchange={set_num(|r, v| r.base_pen.q_us = v)} /></label>
-                    <label><span>{ "Fill Pitch mm" }</span><input type="number" step="0.01" value={format!("{:.3}", req.fill.pitch_mm)} onchange={set_num(|r, v| r.fill.pitch_mm = v.clamp(0.02, 1.0))} /></label>
+                    <label><span>{ "Cell mm" }</span><NumberField step="0.5" min="2" max="20" decimals={Some(1)} value={req.cell_mm} on_live={set_num(|r, v| r.cell_mm = v.clamp(2.0, 20.0))} on_commit={set_num(|r, v| r.cell_mm = v.clamp(2.0, 20.0))} /></label>
+                    <label><span>{ "Gap mm" }</span><NumberField step="0.5" min="0.5" max="10" decimals={Some(1)} value={req.gap_mm} on_live={set_num(|r, v| r.gap_mm = v.clamp(0.5, 10.0))} on_commit={set_num(|r, v| r.gap_mm = v.clamp(0.5, 10.0))} /></label>
+                    <label><span>{ "Base Speed" }</span><NumberField step="25" decimals={Some(0)} value={req.base_pen.speed_mm_s} on_live={set_num(|r, v| r.base_pen.speed_mm_s = v)} on_commit={set_num(|r, v| r.base_pen.speed_mm_s = v)} /></label>
+                    <label><span>{ "Base kHz" }</span><NumberField step="5" decimals={Some(0)} value={req.base_pen.khz} on_live={set_num(|r, v| r.base_pen.khz = v)} on_commit={set_num(|r, v| r.base_pen.khz = v)} /></label>
+                    <label><span>{ "Base Q µs" }</span><NumberField step="1" decimals={Some(1)} value={req.base_pen.q_us} on_live={set_num(|r, v| r.base_pen.q_us = v)} on_commit={set_num(|r, v| r.base_pen.q_us = v)} /></label>
+                    <label><span>{ "Fill Pitch mm" }</span><NumberField step="0.01" decimals={Some(3)} value={req.fill.pitch_mm} on_live={set_num(|r, v| r.fill.pitch_mm = v.clamp(0.02, 1.0))} on_commit={set_num(|r, v| r.fill.pitch_mm = v.clamp(0.02, 1.0))} /></label>
                 </div>
 
                 <div class="check-row">
@@ -487,16 +491,16 @@ fn projects_modal(p: &SubModalProps) -> Html {
 
             <div class="modal-body">
                 <form class="save-form" onsubmit={on_save}>
-                    <input
-                        type="text"
+                    <TextField
                         placeholder="Project name (letters, numbers, - _)"
                         value={(*save_name).clone()}
-                        oninput={{
+                        blur_on_enter={false}
+                        on_live={{
                             let save_name = save_name.clone();
                             let confirm_overwrite = confirm_overwrite.clone();
-                            Callback::from(move |e: InputEvent| {
+                            Callback::from(move |v: String| {
                                 confirm_overwrite.set(None);
-                                save_name.set(e.target_unchecked_into::<HtmlInputElement>().value());
+                                save_name.set(v);
                             })
                         }}
                     />
