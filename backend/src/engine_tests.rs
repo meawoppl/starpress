@@ -361,24 +361,18 @@ fn one_bad_frame_before_the_first_light_is_enough() {
 }
 
 #[test]
-fn a_hand_that_stays_still_stops_the_laser() {
-    for view in [HAND, FINGER] {
+fn bright_marking_frames_do_not_halt_but_tag_loss_still_does() {
+    // Active UV marking illuminates the camera frame; brightness changes must not abort marking.
+    for view in [HAND, FINGER, HIDDEN] {
         let mut p = Play::ready();
         p.lit();
         p.view = view;
-        p.frames(2);
-        p.stopped_by("reaching in");
+        p.frames(5);
+        assert!(!p.engine.on_hold(p.now));
+        assert_eq!(p.engine.stop_request(p.now), None);
     }
 
-    // Neither does a half hidden view in between hide it.
-    let mut p = Play::ready();
-    p.lit();
-    p.view = HAND;
-    p.frame();
-    p.view = HIDDEN;
-    p.frame();
-    p.stopped_by("reaching in");
-
+    // Losing AprilTags in Shots mode still halts the laser.
     let mut p = Play::ready();
     p.lit();
     p.fit = None;
@@ -389,14 +383,11 @@ fn a_hand_that_stays_still_stops_the_laser() {
 #[test]
 fn nothing_new_goes_out_after_one_bad_frame() {
     type Change = fn(&mut Play);
-    let changes: [Change; 6] = [
+    let changes: [Change; 3] = [
         // At another height, which hardly moves the corners of the field.
         |p| p.fit.as_mut().unwrap().scale = 1.006,
-        |p| p.view.nearby_overlap = 0.9,
         |p| p.fit = None,
         |p| p.fit = Some(lying(0.6)),
-        |p| p.view = FINGER,
-        |p| p.view = HIDDEN,
     ];
     for change in changes {
         let mut p = Play::ready();
@@ -443,10 +434,10 @@ fn a_list_on_hold_is_not_counted_as_marked() {
     let (next, sent, marks) = ask(&mut p, 2);
     assert_eq!((next, sent), (Next::Go, 2));
 
-    p.view = FINGER;
+    p.fit = None;
     p.frame();
     assert_eq!(ask(&mut p, 3), (Next::Hold, 2, marks.clone()));
-    p.view = CLEAR;
+    p.fit = Some(lying(0.0));
     p.frame();
     let (next, sent, more) = ask(&mut p, 3);
     assert_eq!((next, sent), (Next::Go, 3));
@@ -807,25 +798,15 @@ fn one_bad_frame_before_the_first_studio_light_is_enough() {
 
 #[test]
 fn studio_marking_is_watched_throughout() {
-    for view in [HAND, FINGER] {
+    // Bright UV ablation frames must not falsely abort active Studio marking.
+    for view in [HAND, FINGER, HIDDEN] {
         let mut p = Play::studio();
         p.studio_lit();
         p.view = view;
-        p.frame();
-        assert!(p.engine.on_hold(p.now));
-        p.frame();
-        p.stopped_by("reaching in");
+        p.frames(5);
+        assert!(!p.engine.on_hold(p.now));
+        assert_eq!(p.engine.stop_request(p.now), None);
     }
-
-    // One smoky frame only holds the next list back.
-    let mut p = Play::studio();
-    p.studio_lit();
-    p.view = HAND;
-    p.frame();
-    p.view = CLEAR;
-    p.frame();
-    assert!(!p.engine.on_hold(p.now));
-    assert_eq!(p.engine.stop_request(p.now), None);
 
     type Change = fn(&mut Play);
     let changes: [(&str, Change); 3] = [

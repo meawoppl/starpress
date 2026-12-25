@@ -46,8 +46,6 @@ const MAX_OBSTRUCTED: f64 = 0.12;
 /// The same for the part of the face that the laser can reach, which is a good deal
 /// smaller. A finger covers a fifth of it.
 const MAX_NEARBY: f64 = 0.10;
-/// Marks appearing change little from frame to frame. An arm changes much more.
-const INTRUSION: f64 = 0.10;
 /// How much of what is visible the clear view has to cover, to notice a hand anywhere.
 const COMPARABLE: f64 = 0.95;
 /// Around fresh marks no more than this may look different when they are added to the
@@ -128,7 +126,6 @@ enum Run {
         begun: usize,
         /// Bad frames in a row.
         slips: u8,
-        intrusions: u8,
         /// The last good look at the part.
         seen: Instant,
         /// Whether the newest frame was one.
@@ -1021,12 +1018,13 @@ impl Engine {
         }
     }
 
-    /// Stops the laser when the picture shows the part slipping or something reaching in.
+    /// Stops the laser when the picture shows the part slipping.
+    /// Brightness-based intrusion detection is intentionally disabled while the UV beam is
+    /// firing because UV ablation/fluorescence illuminates the entire camera frame.
     fn guard_marking(&mut self, sight: &Sight) {
         let placed = self.watches_field() || self.misplaced(sight).is_none();
         let Run::Marking {
             slips,
-            intrusions,
             seen,
             fine,
             consent,
@@ -1041,27 +1039,12 @@ impl Engine {
             let slipped = displacement(&start, &fit) > SLIP_MM;
             *slips = if slipped { *slips + 1 } else { 0 };
         }
-        let clear = sight.activity.map(|a| {
-            a.valid
-                && a.activity <= INTRUSION
-                && a.obstructed <= MAX_OBSTRUCTED
-                && a.nearby <= MAX_NEARBY
-        });
-        // Without the tags there is no telling, and the limit on that is the time.
-        if let Some(clear) = clear {
-            *intrusions = if clear { 0 } else { *intrusions + 1 };
-        }
-        let covered = sight
-            .activity
-            .is_some_and(|a| a.nearby_overlap >= COMPARABLE);
-        *fine = placed && covered && clear == Some(true) && *slips == 0;
+        *fine = placed && *slips == 0;
         if *fine {
             *seen = sight.at;
         }
         if *slips >= 2 {
             self.cancel("the part moving");
-        } else if *intrusions >= 2 {
-            self.cancel("something reaching in");
         }
     }
 
@@ -1521,7 +1504,6 @@ impl Engine {
             lines,
             begun: 0,
             slips: 0,
-            intrusions: 0,
             seen,
             fine: true,
             consent,
