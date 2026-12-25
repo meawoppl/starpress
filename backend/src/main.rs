@@ -170,6 +170,7 @@ fn start(config: &Config, simulate: bool) -> anyhow::Result<Arc<AppState>> {
         .name("workspace".into())
         .spawn(move || studio::keep_saved(&saving, &data))?;
 
+    let (frames, seen) = watch::channel(None);
     let board = bench.as_ref().map(|b| b.board.clone());
     let laser = Laser {
         engine: engine.clone(),
@@ -181,12 +182,12 @@ fn start(config: &Config, simulate: bool) -> anyhow::Result<Arc<AppState>> {
         }),
         check_profile: !simulate,
         state: config.state.clone(),
+        frames: seen.clone(),
     };
     std::thread::Builder::new()
         .name("laser".into())
         .spawn(move || laser.run())?;
 
-    let (frames, seen) = watch::channel(None);
     let camera = std::thread::Builder::new().name("camera".into());
     match bench.clone() {
         Some(bench) => camera.spawn(move || bench.run(frames))?,

@@ -833,3 +833,56 @@ async fn heavy_artwork_does_not_hold_up_the_engine() {
     // New lists are held back after 400 ms without a good frame.
     assert!(worst < Duration::from_millis(200), "{worst:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn red_pointer_calibration_succeeds_without_firing_uv() {
+    let dir = tempfile::tempdir().unwrap();
+    let bed = Bed(start(&config(dir.path()), true).unwrap());
+    // Wait until laser is connected and camera has produced a fresh frame.
+    let wait = Instant::now() + Duration::from_secs(10);
+    loop {
+        let live = lock(&bed.0.engine).live(Instant::now());
+        if live.machine.connected && live.frames_per_second > 0.0 {
+            break;
+        }
+        assert!(Instant::now() < wait, "simulator never came online");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Even with the door open, red-pointer calibration runs and never fires UV.
+    bed.set(|b| b.door_open = true);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    bed.send(ClientMsg::CalibratePointer);
+
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let live = lock(&bed.0.engine).live(Instant::now());
+        if live.calibration == Calibration::Done {
+            assert!(
+                live.camera_map.inliers >= 20,
+                "expected >=20 inliers, got {}",
+                live.camera_map.inliers
+            );
+            assert!(
+                live.camera_map.rms_px < 1.0,
+                "expected <1.0 px RMS, got {:.3}",
+                live.camera_map.rms_px
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "red-pointer calibration did not finish: {:?}",
+            live.phase
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Zero UV marks should have been fired onto the simulated workbench!
+    assert!(
+        bed.marks().is_empty(),
+        "UV laser must never fire during red-pointer calibration"
+    );
+    // And camera.json must be persisted to disk.
+    assert!(dir.path().join("camera.json").exists());
+}

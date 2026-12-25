@@ -1,5 +1,6 @@
 //! The one thread that talks to the laser.
 
+use crate::camera::Frame;
 use crate::engine::{Engine, Firing, Task};
 use crate::lock;
 use laser::link::{Link, Status, Transport};
@@ -8,13 +9,22 @@ use laser::run::{preflight, run, stop, Mode, Next, Pedal};
 use laser::store::Store;
 use laser::{profile, Fault};
 use shared::{Level, Point};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
+use zune_core::bytestream::ZCursor;
+use zune_core::colorspace::ColorSpace;
+use zune_core::options::DecoderOptions;
+use zune_jpeg::JpegDecoder;
 
 const POINTER_MISSES: u32 = 10;
+const POINTER_OFF_SETTLE: Duration = Duration::from_millis(240);
+const POINTER_ON_SETTLE: Duration = Duration::from_millis(200);
+const POINTER_BG_TIMEOUT: Duration = Duration::from_millis(1200);
+const POINTER_POINT_TIMEOUT: Duration = Duration::from_millis(850);
 
 pub type Opener = Box<dyn FnMut() -> Result<Box<dyn Transport>, Fault> + Send>;
 
@@ -24,6 +34,7 @@ pub struct Laser {
     /// Compare the settings stored in the machine with what the driver assumes.
     pub check_profile: bool,
     pub state: PathBuf,
+    pub frames: watch::Receiver<Option<Arc<Frame>>>,
 }
 
 struct Session {
@@ -38,6 +49,32 @@ struct Session {
 /// Whether the connection is still usable.
 fn lost(e: &Fault) -> bool {
     matches!(e, Fault::Usb(_) | Fault::Timeout | Fault::Store(_))
+}
+
+fn decode_rgb(jpeg: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    let pixels = decoder.decode().ok()?;
+    let (w, h) = decoder.dimensions()?;
+    Some((pixels, w, h))
+}
+
+/// Serpentine 5×5 grid spanning 60×60 mm inside the 69×69 mm galvo field.
+fn pointer_grid() -> Vec<Point> {
+    const COORDS: [f64; 5] = [-30.0, -15.0, 0.0, 15.0, 30.0];
+    let mut out = Vec::with_capacity(25);
+    for (row, &y) in COORDS.iter().enumerate() {
+        if row % 2 == 0 {
+            for &x in &COORDS {
+                out.push(Point::new(x, y));
+            }
+        } else {
+            for &x in COORDS.iter().rev() {
+                out.push(Point::new(x, y));
+            }
+        }
+    }
+    out
 }
 
 /// Passes a status on, and the pedal event it completes. True when a shot is wanted.
@@ -132,6 +169,7 @@ impl Laser {
                 sleep(Duration::from_millis(40));
             }
             Task::Point(outline) => self.point(s, outline)?,
+            Task::CalibratePointer => self.calibrate_pointer(s)?,
             Task::Check => {
                 watch_inputs(&self.engine, &mut s.pedal, &s.link.status()?);
                 let ready = lock(&self.engine).prepare(Instant::now());
@@ -206,6 +244,203 @@ impl Laser {
             }
         }
         Ok(())
+    }
+
+    fn latest_frame_after(&self, after: Instant) -> Option<Arc<Frame>> {
+        self.frames
+            .borrow()
+            .as_ref()
+            .filter(|f| f.at >= after)
+            .cloned()
+    }
+
+    /// Steps the eye-safe red pilot diode across 25 galvo coordinates (`Mode::Pointer`, UV gate
+    /// never opens), diffs each lit RGB frame against a pointer-off background frame, and passes
+    /// the matched `(galvo_mm, picture_px)` pairs back to [`Engine::pointer_calibrated`].
+    fn calibrate_pointer(&self, s: &mut Session) -> Result<(), Fault> {
+        let engine = &self.engine;
+        let still_calibrating =
+            || matches!(lock(engine).task(Instant::now()), Task::CalibratePointer);
+
+        // Step 0: explicitly turn red pointer OFF and park mirrors at centre.
+        let mut last_axis = None;
+        let off_result = run(
+            &mut s.link,
+            std::iter::once(moving(&[(Point::default(), 20_000)], false)),
+            Mode::Pointer,
+            &mut s.store,
+            |status| {
+                last_axis = Some(status.axis);
+                watch_inputs(engine, &mut s.pedal, status);
+                Ok(if still_calibrating() {
+                    Next::Go
+                } else {
+                    Next::End
+                })
+            },
+        );
+        match off_result {
+            Ok(_) => {}
+            Err(e) if lost(&e) => return Err(e),
+            Err(e) => {
+                tracing::warn!("red-pointer calibration failed turning pointer off: {e}");
+                lock(engine).pointer_calibrated(Vec::new(), last_axis, Instant::now());
+                return Ok(());
+            }
+        }
+        if !still_calibrating() {
+            return Ok(());
+        }
+
+        // Wait for a fresh pointer-off background frame after pipeline latency has flushed.
+        let off_at = Instant::now();
+        let bg_min = off_at + POINTER_OFF_SETTLE;
+        let bg_frame = loop {
+            if !still_calibrating() {
+                return Ok(());
+            }
+            if let Some(frame) = self.latest_frame_after(bg_min) {
+                break Some(frame);
+            }
+            if off_at.elapsed() >= POINTER_BG_TIMEOUT {
+                break None;
+            }
+            sleep(Duration::from_millis(25));
+        };
+        let Some((bg_rgb, bg_w, bg_h)) = bg_frame.and_then(|f| decode_rgb(&f.jpeg)) else {
+            tracing::warn!("red-pointer calibration: no fresh background frame");
+            lock(engine).pointer_calibrated(Vec::new(), last_axis, Instant::now());
+            return Ok(());
+        };
+
+        // Step 1: sweep the 5×5 serpentine grid strictly under Mode::Pointer (UV laser OFF).
+        struct CalState {
+            idx: usize,
+            jumped: bool,
+            lit_since: Option<Instant>,
+            last_checked_at: Option<Instant>,
+            pairs: Vec<(Point, Point)>,
+            last_axis: Option<i64>,
+            cancelled: bool,
+        }
+
+        let points = pointer_grid();
+        let total = points.len();
+        let state = RefCell::new(CalState {
+            idx: 0,
+            jumped: false,
+            lit_since: None,
+            last_checked_at: None,
+            pairs: Vec::with_capacity(total),
+            last_axis,
+            cancelled: false,
+        });
+
+        let lists = std::iter::from_fn(|| loop {
+            let mut st = state.borrow_mut();
+            if st.cancelled || st.idx >= total {
+                return None;
+            }
+            if !still_calibrating() {
+                st.cancelled = true;
+                return None;
+            }
+            let pt = points[st.idx];
+            if !st.jumped {
+                // Dark move to target coordinate so rolling shutter never sees a streak.
+                st.jumped = true;
+                st.lit_since = None;
+                st.last_checked_at = None;
+                return Some(moving(&[(pt, 20_000)], false));
+            }
+            match st.lit_since {
+                None => {
+                    // Turn red pointer ON and hold steady for 220 ms (under MAX_LIST_US = 250 ms).
+                    st.lit_since = Some(Instant::now());
+                    return Some(moving(
+                        &[
+                            (pt, 20_000),
+                            (pt, 50_000),
+                            (pt, 50_000),
+                            (pt, 50_000),
+                            (pt, 50_000),
+                        ],
+                        true,
+                    ));
+                }
+                Some(since) => {
+                    let min_at = since + POINTER_ON_SETTLE;
+                    let fresh = self
+                        .latest_frame_after(min_at)
+                        .filter(|f| st.last_checked_at.is_none_or(|prev| f.at > prev));
+                    let mut advance = false;
+                    if let Some(frame) = fresh {
+                        st.last_checked_at = Some(frame.at);
+                        if let Some((rgb, w, h)) = decode_rgb(&frame.jpeg) {
+                            if w == bg_w && h == bg_h {
+                                if let Some(dot) = vision::find_red_dot(&bg_rgb, &rgb, w, h) {
+                                    tracing::debug!(
+                                        idx = st.idx,
+                                        galvo_x = pt.x,
+                                        galvo_y = pt.y,
+                                        px_x = dot.x,
+                                        px_y = dot.y,
+                                        "red pointer dot located"
+                                    );
+                                    st.pairs.push((pt, dot));
+                                    advance = true;
+                                }
+                            }
+                        }
+                    }
+                    if advance || since.elapsed() >= POINTER_POINT_TIMEOUT {
+                        st.idx += 1;
+                        st.jumped = false;
+                        st.lit_since = None;
+                        let done = st.idx as f32 / total as f32;
+                        let found = st.pairs.len();
+                        lock(engine).pointer_cal_progress(done, found, total);
+                        continue;
+                    }
+                    // Hold steady another 100 ms to capture one more clean frame.
+                    return Some(moving(&[(pt, 50_000), (pt, 50_000)], true));
+                }
+            }
+        });
+
+        let pedal = &mut s.pedal;
+        let result = run(&mut s.link, lists, Mode::Pointer, &mut s.store, |status| {
+            watch_inputs(engine, pedal, status);
+            let mut st = state.borrow_mut();
+            st.last_axis = Some(status.axis);
+            if !still_calibrating() {
+                st.cancelled = true;
+                return Ok(Next::End);
+            }
+            Ok(Next::Go)
+        });
+        let st = state.into_inner();
+        match result {
+            Ok(_) => {
+                if !st.cancelled {
+                    tracing::info!(
+                        "red-pointer calibration finished: {}/{} dots found",
+                        st.pairs.len(),
+                        total
+                    );
+                    lock(engine).pointer_calibrated(st.pairs, st.last_axis, Instant::now());
+                }
+                Ok(())
+            }
+            Err(e) if lost(&e) => Err(e),
+            Err(e) => {
+                tracing::warn!("red-pointer calibration interrupted: {e}");
+                if !st.cancelled {
+                    lock(engine).pointer_calibrated(st.pairs, st.last_axis, Instant::now());
+                }
+                Ok(())
+            }
+        }
     }
 
     fn fire(&self, s: &mut Session, firing: &Firing) -> Result<(), Fault> {

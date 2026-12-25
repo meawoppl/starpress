@@ -171,7 +171,13 @@ pub fn steps(p: &Props) -> Html {
         </Step>
     };
 
-    let calibrate = {
+    let calibrate_pointer = {
+        let send = p.send.clone();
+        Callback::from(move |_: MouseEvent| {
+            send.emit(ClientMsg::CalibratePointer);
+        })
+    };
+    let calibrate_dots = {
         let (send, ignore_door) = (p.send.clone(), *ignore_door);
         Callback::from(move |_: MouseEvent| {
             sound::unlock();
@@ -185,11 +191,15 @@ pub fn steps(p: &Props) -> Html {
             if calibrating {
                 <button onclick={say(ClientMsg::Disarm)} disabled={busy}>{ "Cancel" }</button>
             } else if !calibrated {
-                <p>{ "Marks 80 small dots on scrap, then finds them in the picture. Do this again whenever the head height changes." }</p>
-                <DoorChoice ignored={ignore_door.clone()} />
-                <button class="main" onclick={calibrate} disabled={busy || !live.machine.connected}>{ "Arm the pedal for the dots" }</button>
+                <p>{ "Sweeps the safe red pilot dot across 25 points to map the camera (UV laser stays off, no scrap needed). Re-run whenever head height changes." }</p>
+                <button class="main" onclick={calibrate_pointer} disabled={busy || !live.machine.connected}>{ "Calibrate with Red Pointer" }</button>
+                <details>
+                    <summary>{ "Or mark 80 UV dots on scrap" }</summary>
+                    <DoorChoice ignored={ignore_door.clone()} />
+                    <button class="quiet" onclick={calibrate_dots} disabled={busy || !live.machine.connected}>{ "Arm the pedal for the dots" }</button>
+                </details>
             } else if !half_done && !live.armed {
-                <button class="quiet" onclick={calibrate} disabled={busy || placing}>{ "Calibrate again" }</button>
+                <button class="quiet" onclick={calibrate_pointer} disabled={busy || placing || !live.machine.connected}>{ "Re-calibrate (Red Dot)" }</button>
             }
         </Step>
     };

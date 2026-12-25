@@ -136,6 +136,12 @@ enum Run {
     Measuring {
         since: Instant,
     },
+    /// Stepping the eye-safe red pilot pointer across the field (zero UV firing).
+    CalibratingPointer {
+        done: f32,
+        found: usize,
+        total: usize,
+    },
 }
 
 /// What one video frame showed.
@@ -201,6 +207,8 @@ pub enum Task {
     Rest,
     /// Trace one or more closed outlines with the red pointer.
     Point(Vec<Vec<Point>>),
+    /// Step the safe red pilot pointer across the field and locate it in camera frames.
+    CalibratePointer,
     /// Pointer off, waiting for checks.
     Check,
     /// The operator says the machine has been inspected after this fault.
@@ -604,6 +612,9 @@ impl Engine {
         if self.busy() {
             self.cancel("a change of mode");
         }
+        if self.calibrating_pointer() {
+            self.disarm();
+        }
         if self.occupied() {
             return self.notify(Level::Warning, "Wait for the laser to finish.".into());
         }
@@ -618,9 +629,9 @@ impl Engine {
         matches!(self.run, Run::Checking { .. } | Run::Marking { .. })
     }
 
-    /// Busy, or looking for the dots just marked.
+    /// Busy, looking for calibration dots, or running zero-mark red-pointer calibration.
     fn occupied(&self) -> bool {
-        self.busy() || self.measuring()
+        self.busy() || self.measuring() || self.calibrating_pointer()
     }
 
     /// Forgets everything seen so far, because the camera model or the part changed.
@@ -787,6 +798,32 @@ impl Engine {
                     );
                 } else {
                     self.arm(Mode::Calibrate, ignore_door, now);
+                }
+            }
+            ClientMsg::CalibratePointer => {
+                self.disarm();
+                if self.half_marked() {
+                    self.notify(
+                        Level::Warning,
+                        "This part is half marked. A new calibration would shift the rest, so \
+                         finish it or put its job away first."
+                            .into(),
+                    );
+                } else if !self.machine.connected {
+                    self.notify(Level::Warning, "The laser is not connected.".into());
+                } else if self.fresh(now).is_none() {
+                    self.notify(Level::Warning, "No picture from the camera.".into());
+                } else {
+                    self.run = Run::CalibratingPointer {
+                        done: 0.0,
+                        found: 0,
+                        total: 25,
+                    };
+                    self.notify(
+                        Level::Info,
+                        "Calibrating camera with red pointer (UV laser off). Keep the bed still for ~7 seconds."
+                            .into(),
+                    );
                 }
             }
             ClientMsg::LearnTags { face_corners, tags } => self.learn(face_corners, &tags, now),
@@ -1070,6 +1107,78 @@ impl Engine {
         matches!(self.run, Run::Measuring { .. })
     }
 
+    /// True while zero-mark red-pointer camera calibration is running.
+    pub fn calibrating_pointer(&self) -> bool {
+        matches!(self.run, Run::CalibratingPointer { .. })
+    }
+
+    /// Updates live progress while stepping the red pointer across the calibration grid.
+    pub fn pointer_cal_progress(&mut self, done: f32, found: usize, total: usize) {
+        if let Run::CalibratingPointer {
+            done: d,
+            found: f,
+            total: t,
+        } = &mut self.run
+        {
+            *d = done.clamp(0.0, 1.0);
+            *f = found;
+            *t = total;
+        }
+    }
+
+    /// Completes red-pointer calibration from `(galvo_mm, picture_px)` pairs collected with UV off.
+    pub fn pointer_calibrated(
+        &mut self,
+        pairs: Vec<(Point, Point)>,
+        axis: Option<i64>,
+        now: Instant,
+    ) {
+        if !self.calibrating_pointer() {
+            return;
+        }
+        self.touched = now;
+        self.disarm();
+        let found = pairs.len();
+        let Some(map) = Calibration::fit_pointer(&pairs) else {
+            self.notify(
+                Level::Warning,
+                format!(
+                    "Red-pointer calibration could not fit the camera ({found} of 25 dots seen). \
+                     Place a matte light sheet or workpiece on the bed, keep hands clear, and try again."
+                ),
+            );
+            return;
+        };
+        let rms = map.rms_px;
+        let inliers = map.inliers;
+        let camera = Camera {
+            map,
+            scale: None,
+            grid: pairs,
+            axis: axis.or(Some(self.axis)),
+        };
+        if !self.save("camera.json", &camera) {
+            return;
+        }
+        self.camera = Some(camera);
+        // Learned tag positions came through the old calibration.
+        if let Some(job) = &mut self.job {
+            job.learned(Default::default());
+        }
+        self.look_afresh();
+        self.save_job();
+        let next = match self.workspace {
+            WorkspaceMode::Shots => " Learn the tags next.",
+            WorkspaceMode::Studio => "",
+        };
+        self.notify(
+            Level::Good,
+            format!(
+                "Camera calibrated with red pointer ({inliers} dots, {rms:.2} px error, zero UV fired).{next}"
+            ),
+        );
+    }
+
     /// True while the calibration dots are being marked.
     pub fn marking_dots(&self) -> bool {
         self.mode == Mode::Calibrate && matches!(self.run, Run::Marking { .. })
@@ -1286,6 +1395,14 @@ impl Engine {
                     reason: "Measuring the dots. Leave everything where it is.".into(),
                 }
             }
+            Run::CalibratingPointer { done, found, total } => {
+                return Phase::Settle {
+                    reason: format!(
+                        "Red-pointer calibration: {:.0}% ({found}/{total} dots) — keep bed still…",
+                        done * 100.0
+                    ),
+                }
+            }
             Run::Marking { done, .. } => return Phase::Marking { done: *done },
             Run::None | Run::Pressed(_) => {}
         }
@@ -1328,6 +1445,9 @@ impl Engine {
         let current = self.fault.as_ref().map(|f| f.0);
         if let Some(fault) = self.inspected.take().filter(|&f| Some(f) == current) {
             return Task::Settle(fault);
+        }
+        if self.calibrating_pointer() {
+            return Task::CalibratePointer;
         }
         if self.mode != Mode::Off && !self.busy() && now.duration_since(self.touched) > IDLE_AFTER {
             self.disarm();
@@ -1741,7 +1861,7 @@ impl Engine {
         match &self.run {
             Run::Checking { .. } => self.cancel("a stumble of the pointer"),
             Run::None | Run::Pressed(_) => self.forget_press(),
-            Run::Marking { .. } | Run::Measuring { .. } => {}
+            Run::Marking { .. } | Run::Measuring { .. } | Run::CalibratingPointer { .. } => {}
         }
     }
 
@@ -1804,7 +1924,7 @@ impl Engine {
             machine,
             calibration: match (self.mode, &self.camera) {
                 (Mode::Calibrate, _) => Calibrated::Running,
-                _ if self.measuring() => Calibrated::Running,
+                _ if self.measuring() || self.calibrating_pointer() => Calibrated::Running,
                 (_, Some(_)) => Calibrated::Done,
                 (_, None) => Calibrated::Missing,
             },

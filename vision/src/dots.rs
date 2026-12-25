@@ -274,3 +274,160 @@ pub fn find_dots_with(
     }
     result
 }
+
+/// Pixel score measuring how strongly a pixel gained red light relative to a pointer-off frame.
+/// Handles both vivid red spots and saturated white cores surrounded by a red halo.
+#[inline]
+fn red_delta_score(bg_rgb: &[u8], lit_rgb: &[u8], idx: usize) -> i32 {
+    let dr = (lit_rgb[idx] as i32 - bg_rgb[idx] as i32).max(0);
+    let dg = (lit_rgb[idx + 1] as i32 - bg_rgb[idx + 1] as i32).max(0);
+    let db = (lit_rgb[idx + 2] as i32 - bg_rgb[idx + 2] as i32).max(0);
+    (dr - 12).max(0) + (dr - dg - 8).max(0) + (dr - db - 8).max(0)
+}
+
+/// Finds the sub-pixel centre `(x, y)` (with first pixel centre at `(0.5, 0.5)`) of a single
+/// red pilot laser dot by differencing a pointer-off RGB background against a pointer-on RGB frame.
+pub fn find_red_dot(bg_rgb: &[u8], lit_rgb: &[u8], w: usize, h: usize) -> Option<Point> {
+    let n = w.checked_mul(h)?.checked_mul(3)?;
+    if w < 48 || h < 48 || bg_rgb.len() != n || lit_rgb.len() != n {
+        return None;
+    }
+    // Coarse 2x2 pass taking max per 2x2 cell so small dots are never missed.
+    let (gw, gh) = (w / 2, h / 2);
+    let mut coarse = vec![0i32; gw * gh];
+    for gy in 0..gh {
+        let y0 = gy * 2;
+        for gx in 0..gw {
+            let x0 = gx * 2;
+            let mut m = 0;
+            for dy in 0..2 {
+                let row = (y0 + dy) * w;
+                for dx in 0..2 {
+                    let idx = (row + x0 + dx) * 3;
+                    m = m.max(red_delta_score(bg_rgb, lit_rgb, idx));
+                }
+            }
+            coarse[gy * gw + gx] = m;
+        }
+    }
+
+    // 5x5 box sum (10x10 full-res pixels) to suppress isolated sensor noise.
+    let margin = 6usize;
+    if gw <= margin * 2 || gh <= margin * 2 {
+        return None;
+    }
+    let mut best_sum = 0i32;
+    let mut best_pos = (0usize, 0usize);
+    let mut peaks: Vec<(i32, usize, usize)> = Vec::new();
+    for gy in margin..(gh - margin) {
+        for gx in margin..(gw - margin) {
+            // Fast skip when centre pixel is dark.
+            if coarse[gy * gw + gx] < 16 {
+                continue;
+            }
+            let mut sum = 0i32;
+            for dy in -2i32..=2 {
+                let row = (gy as i32 + dy) as usize * gw;
+                for dx in -2i32..=2 {
+                    sum += coarse[row + (gx as i32 + dx) as usize];
+                }
+            }
+            if sum > best_sum {
+                best_sum = sum;
+                best_pos = (gx, gy);
+            }
+            if sum >= 120 {
+                peaks.push((sum, gx, gy));
+            }
+        }
+    }
+    if best_sum < 160 {
+        return None;
+    }
+    // Reject ambiguous frames with a strong second spot far from the peak.
+    let mut second_sum = 0i32;
+    for &(sum, gx, gy) in &peaks {
+        if gx.abs_diff(best_pos.0) > 20 || gy.abs_diff(best_pos.1) > 20 {
+            second_sum = second_sum.max(sum);
+        }
+    }
+    if best_sum < second_sum.saturating_mul(2) + 120 {
+        return None;
+    }
+
+    // Full-resolution sub-pixel centroid in a +/-16 px window around the peak.
+    let cx = best_pos.0 * 2 + 1;
+    let cy = best_pos.1 * 2 + 1;
+    let x_lo = cx.saturating_sub(16);
+    let x_hi = (cx + 16).min(w - 1);
+    let y_lo = cy.saturating_sub(16);
+    let y_hi = (cy + 16).min(h - 1);
+
+    let mut local_max = 0i32;
+    for y in y_lo..=y_hi {
+        for x in x_lo..=x_hi {
+            local_max = local_max.max(red_delta_score(bg_rgb, lit_rgb, (y * w + x) * 3));
+        }
+    }
+    if local_max < 25 {
+        return None;
+    }
+    let thresh = (local_max * 35 / 100).max(15);
+    let (mut sx, mut sy, mut sw) = (0.0f64, 0.0f64, 0.0f64);
+    for y in y_lo..=y_hi {
+        for x in x_lo..=x_hi {
+            let s = red_delta_score(bg_rgb, lit_rgb, (y * w + x) * 3);
+            if s >= thresh {
+                let wt = f64::from(s);
+                sx += (x as f64 + 0.5) * wt;
+                sy += (y as f64 + 0.5) * wt;
+                sw += wt;
+            }
+        }
+    }
+    (sw > 0.0).then_some(Point::new(sx / sw, sy / sw))
+}
+
+#[cfg(test)]
+mod red_dot_tests {
+    use super::*;
+
+    #[test]
+    fn finds_red_dot_subpixel_on_textured_background() {
+        let (w, h) = (160, 120);
+        let mut bg = vec![0u8; w * h * 3];
+        // Textured background including a static bright red patch that must be ignored.
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y * w + x) * 3;
+                bg[idx] = if x < 40 {
+                    220
+                } else {
+                    ((x * 3 + y * 5) % 120) as u8
+                };
+                bg[idx + 1] = ((x * 2 + y * 7) % 110) as u8;
+                bg[idx + 2] = ((x * 5 + y * 3) % 100) as u8;
+            }
+        }
+        assert!(find_red_dot(&bg, &bg, w, h).is_none());
+
+        let mut lit = bg.clone();
+        let target = Point::new(103.3, 67.7);
+        for y in 0..h {
+            for x in 0..w {
+                let d2 = (x as f64 + 0.5 - target.x).powi(2) + (y as f64 + 0.5 - target.y).powi(2);
+                let glow = (-d2 / 8.0).exp();
+                let core = (-d2 / 1.5).exp();
+                let idx = (y * w + x) * 3;
+                lit[idx] = (bg[idx] as f64 + 230.0 * glow).min(255.0) as u8;
+                lit[idx + 1] = (bg[idx + 1] as f64 + 140.0 * core).min(255.0) as u8;
+                lit[idx + 2] = (bg[idx + 2] as f64 + 100.0 * core).min(255.0) as u8;
+            }
+        }
+        let got = find_red_dot(&bg, &lit, w, h).expect("red dot should be found");
+        assert!(
+            got.distance(target) < 0.35,
+            "expected near {target:?}, got {got:?}"
+        );
+    }
+}

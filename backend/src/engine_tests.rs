@@ -1107,3 +1107,61 @@ fn head_z_telemetry_tracks_axis_and_clears_on_disconnect() {
     assert_eq!(off.machine.head_z, None);
     assert_eq!(off.machine.calibrated_z, Some(7));
 }
+
+#[test]
+fn red_pointer_calibration_saves_camera_even_with_door_open() {
+    let mut play = Play::studio();
+    play.engine.camera = None;
+    play.inputs = DOOR_OPEN;
+    play.frame();
+    assert_eq!(
+        play.engine.live(play.now).calibration,
+        shared::Calibration::Missing
+    );
+
+    // Start red-pointer calibration with door open — UV never fires so door does not block.
+    play.engine.handle(ClientMsg::CalibratePointer, play.now);
+    assert!(matches!(play.engine.task(play.now), Task::CalibratePointer));
+    assert_eq!(
+        play.engine.live(play.now).calibration,
+        shared::Calibration::Running
+    );
+
+    // Progress updates show up in phase reason.
+    play.engine.pointer_cal_progress(0.4, 10, 25);
+    assert!(matches!(
+        play.phase(),
+        Phase::Settle { ref reason } if reason.contains("40%") && reason.contains("10/25")
+    ));
+
+    // Synthesize 25 galvo -> picture pairs from the known calibration map.
+    let reference = Calibration::default();
+    let coords = [-30.0, -15.0, 0.0, 15.0, 30.0];
+    let mut pairs = Vec::new();
+    for y in coords {
+        for x in coords {
+            let g = Point::new(x, y);
+            pairs.push((g, reference.to_picture(g)));
+        }
+    }
+    play.engine
+        .pointer_calibrated(pairs, Some(173_264), play.now);
+
+    let live = play.engine.live(play.now);
+    assert_eq!(live.calibration, shared::Calibration::Done);
+    assert_eq!(live.machine.calibrated_z, Some(173_264));
+    assert!(!matches!(
+        play.engine.task(play.now),
+        Task::CalibratePointer
+    ));
+
+    // Can also be cancelled cleanly via Disarm.
+    play.frame();
+    play.engine.handle(ClientMsg::CalibratePointer, play.now);
+    assert!(matches!(play.engine.task(play.now), Task::CalibratePointer));
+    play.engine.handle(ClientMsg::Disarm, play.now);
+    assert!(!matches!(
+        play.engine.task(play.now),
+        Task::CalibratePointer
+    ));
+}

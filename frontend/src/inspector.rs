@@ -1055,6 +1055,7 @@ pub fn inspector_panel(p: &Props) -> Html {
     let framing = live.is_some_and(|l| l.framing);
     let connected = live.is_some_and(|l| l.machine.connected);
     let calibrated = live.is_some_and(|l| l.calibration == shared::Calibration::Done);
+    let calibrating = live.is_some_and(|l| l.calibration == shared::Calibration::Running);
     let door_open = live.is_some_and(|l| l.machine.door_open);
     let fault = live.and_then(|l| match &l.phase {
         Phase::Fault { id, message } => Some((*id, message.clone())),
@@ -1065,6 +1066,7 @@ pub fn inspector_panel(p: &Props) -> Html {
     let bypass_cal = !calibrated && *ignore_calibration;
     let has_fault = fault.is_some();
     let can_arm = connected
+        && !calibrating
         && (calibrated || bypass_cal)
         && valid_to_arm
         && (!door_open || *ignore_door)
@@ -1125,9 +1127,12 @@ pub fn inspector_panel(p: &Props) -> Html {
 
     let on_calibrate = {
         let send = p.send.clone();
-        let ign = *ignore_door;
         Callback::from(move |_| {
-            send.emit(ClientMsg::Calibrate { ignore_door: ign });
+            if calibrating {
+                send.emit(ClientMsg::Disarm);
+            } else {
+                send.emit(ClientMsg::CalibratePointer);
+            }
         })
     };
 
@@ -1275,8 +1280,26 @@ pub fn inspector_panel(p: &Props) -> Html {
                         </button>
                     </div>
 
-                    if !calibrated && !armed {
+                    if calibrating {
+                        <button
+                            type="button"
+                            class="compact danger"
+                            onclick={on_calibrate}
+                            title="Stop red-pointer calibration immediately"
+                        >
+                            { "■ Cancel Calibration" }
+                        </button>
+                    } else if !calibrated && !armed {
                         <div class="cal-bypass-row">
+                            <button
+                                type="button"
+                                class="cal-run-btn"
+                                disabled={!connected || has_fault}
+                                onclick={on_calibrate}
+                                title="Sweep the safe red pilot dot across 25 points to map the camera (zero UV firing, works with door open)"
+                            >
+                                { "◎ Calibrate (Red Dot)" }
+                            </button>
                             <button
                                 type="button"
                                 class={classes!("cal-bypass-btn", bypass_cal.then_some("active"))}
@@ -1286,18 +1309,19 @@ pub fn inspector_panel(p: &Props) -> Html {
                                 })}
                                 title="Allow arming Studio without camera calibration (align workpiece using Red Frame)"
                             >
-                                { if bypass_cal { "✓ Calibration Bypassed" } else { "Bypass Calibration" } }
-                            </button>
-                            <button
-                                type="button"
-                                class="cal-run-btn"
-                                disabled={!connected || has_fault}
-                                onclick={on_calibrate}
-                                title="Arm foot pedal to mark 80 calibration dots on flat scrap"
-                            >
-                                { "Calibrate (80 dots)" }
+                                { if bypass_cal { "✓ Bypassed" } else { "Bypass" } }
                             </button>
                         </div>
+                    } else if calibrated && !armed {
+                        <button
+                            type="button"
+                            class="cal-run-btn"
+                            disabled={!connected || has_fault}
+                            onclick={on_calibrate}
+                            title="Re-calibrate camera alignment with the safe red pilot dot (zero UV firing, ~7 s)"
+                        >
+                            { "◎ Re-calibrate (Red Dot)" }
+                        </button>
                     }
 
                     if door_open && !armed {
@@ -1322,6 +1346,8 @@ pub fn inspector_panel(p: &Props) -> Html {
                         {
                             if armed {
                                 "Disarm Pedal"
+                            } else if calibrating {
+                                "Calibrating Camera…"
                             } else if !connected {
                                 "Laser Disconnected"
                             } else if !calibrated && !bypass_cal {

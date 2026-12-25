@@ -7,7 +7,7 @@ mod motion;
 mod tracking;
 pub use calibration::Calibration;
 pub use detection::{detect, detect_inverted};
-pub use dots::{find_blobs, find_dots, find_dots_with, grid};
+pub use dots::{find_blobs, find_dots, find_dots_with, find_red_dot, grid};
 pub use motion::{Activity, Cells, Motion};
 pub use tracking::{extend, learn, track, Fit};
 

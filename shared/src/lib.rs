@@ -447,6 +447,8 @@ pub enum ClientMsg {
     Calibrate {
         ignore_door: bool,
     },
+    /// Calibrate the camera by stepping the safe red pilot pointer across the field (zero UV firing).
+    CalibratePointer,
     /// The operator has inspected the machine after this fault.
     Inspected {
         fault: u32,
@@ -799,6 +801,7 @@ mod tests {
                 tags: vec![],
             },
             ClientMsg::Calibrate { ignore_door: true },
+            ClientMsg::CalibratePointer,
             ClientMsg::SetMode {
                 mode: WorkspaceMode::Studio,
             },

@@ -149,6 +149,18 @@ impl Calibration {
     /// At least eight nondegenerate pairs. Deterministic minimal samples
     /// seed consensus, then optimize radial distortion and refit inliers.
     pub fn fit(points: &[Pair]) -> Option<Self> {
+        Self::fit_with_thresholds(points, &[2.5, 1.5, 1.0, 1.0])
+    }
+
+    /// Fits a calibration from red-pointer sightings, trying strict sub-pixel tolerances first
+    /// and falling back to slightly wider inlier gates for speckle on rough surfaces.
+    pub fn fit_pointer(points: &[Pair]) -> Option<Self> {
+        Self::fit(points).or_else(|| {
+            Self::fit_with_thresholds(points, &[5.0, 3.5, 2.5, 2.0]).filter(|cal| cal.rms_px <= 3.0)
+        })
+    }
+
+    fn fit_with_thresholds(points: &[Pair], thresholds: &[f64]) -> Option<Self> {
         if points.len() < 8 || points.iter().any(|&(a, b)| !finite(a) || !finite(b)) {
             return None;
         }
@@ -162,7 +174,7 @@ impl Calibration {
             });
             for k in [-0.06, -0.03, 0., 0.03, 0.06] {
                 if let Some(f) = Self::estimate(&sample, k) {
-                    let score = points.iter().map(|&p| f.squared(p).min(4.)).sum::<f64>();
+                    let score = points.iter().map(|&p| f.squared(p).min(9.)).sum::<f64>();
                     if score < loss {
                         loss = score;
                         best = Some(f)
@@ -171,7 +183,7 @@ impl Calibration {
             }
         }
         let mut f = best?;
-        for threshold in [2.5, 1.5, 1.0, 1.0] {
+        for &threshold in thresholds {
             let good: Vec<_> = points
                 .iter()
                 .copied()
