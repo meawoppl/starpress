@@ -106,20 +106,64 @@ fn group(
     let first = &tasks[0];
     let op = first.op;
     let cut = matches!(op.kind, OpKind::Cut(_));
+    let (cooldown_ms, z_step_mm, z_steps) = if let OpKind::Cut(c) = op.kind {
+        (c.cooldown_ms, c.z_step_mm, c.z_steps)
+    } else {
+        (0, 0.0, 1)
+    };
     let mut pass = CompiledPass {
         label: format!("{} · {}", first.obj.name, op.kind.label()),
         color: first.color,
         op_badge: first.badge.clone(),
         pen: op.pen,
-        cooldown_ms: if let OpKind::Cut(c) = op.kind {
-            c.cooldown_ms
-        } else {
-            0
-        },
+        cooldown_ms,
+        z_step_mm,
+        z_steps,
         seconds: 0.,
         strokes: vec![],
         polylines: vec![],
     };
+    if let OpKind::Cut(c) = op.kind {
+        if !c.z_step_mm.is_finite() || !(0.0..=5.0).contains(&c.z_step_mm) {
+            report(
+                p,
+                Level::Danger,
+                Some(first.obj.id),
+                "Z step must be between 0.0 and 5.0 mm",
+            );
+        }
+        if c.z_steps == 0 || c.z_steps > 50 {
+            report(
+                p,
+                Level::Danger,
+                Some(first.obj.id),
+                "Z cuts count must be between 1 and 50",
+            );
+        }
+        if c.z_step_mm.is_finite() && c.z_step_mm > 0.0 && c.z_steps > 1 {
+            let total_drop = c.z_step_mm * f64::from(c.z_steps - 1);
+            if total_drop > 25.0 {
+                report(
+                    p,
+                    Level::Danger,
+                    Some(first.obj.id),
+                    format!(
+                        "Total Z step-down ({total_drop:.2} mm) exceeds the 25.0 mm safety limit."
+                    ),
+                );
+            } else {
+                report(
+                    p,
+                    Level::Warning,
+                    Some(first.obj.id),
+                    format!(
+                        "Z-stepping enabled: {} cuts stepping down {:.2} mm (total -{:.2} mm), then returning to work surface. Verify head clearance.",
+                        c.z_steps, c.z_step_mm, total_drop
+                    ),
+                );
+            }
+        }
+    }
     let dense = match op.kind {
         OpKind::Fill(f) => f.cross_hatch || f.pitch_mm < 0.06,
         OpKind::Raster(r) => r.dpi > 500.,
@@ -293,7 +337,22 @@ fn summarize(job: &mut CompiledJob) {
                 }
             }
         }
-        pass.seconds = (seconds + f64::from(pass.cooldown_ms) / 1000.) * f64::from(pen.passes);
+        let z_layers = if pass.z_step_mm.is_finite() && pass.z_step_mm > 0.0 && pass.z_steps > 1 {
+            pass.z_steps
+        } else {
+            1
+        };
+        let z_travel_s = if z_layers > 1 {
+            let drop = pass.z_step_mm * f64::from(z_layers - 1);
+            2.0 * drop + 0.25 * f64::from(z_layers)
+        } else {
+            0.0
+        };
+        pass.seconds = (seconds + f64::from(pass.cooldown_ms) / 1000.)
+            * f64::from(pen.passes)
+            * f64::from(z_layers)
+            + z_travel_s;
+        view.passes = pen.passes.saturating_mul(z_layers);
         view.seconds = pass.seconds;
         p.total_seconds += pass.seconds;
         p.total_strokes += pass.strokes.len();

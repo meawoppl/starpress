@@ -534,6 +534,10 @@ impl Default for ContourParams {
     }
 }
 
+fn default_z_steps() -> u8 {
+    1
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CutParams {
     pub kerf_offset_mm: f64,
@@ -541,6 +545,13 @@ pub struct CutParams {
     pub tab_count: u8,
     pub tab_width_mm: f64,
     pub cooldown_ms: u32,
+    /// Downward Z step in mm between Z depth layers (`0.0` disables Z-stepping).
+    #[serde(default)]
+    pub z_step_mm: f64,
+    /// Number of Z depth layers (`1` = surface only; `N` = `N` cuts stepping down by `z_step_mm`
+    /// between each, then returning to the work surface on completion).
+    #[serde(default = "default_z_steps")]
+    pub z_steps: u8,
 }
 
 impl Default for CutParams {
@@ -551,6 +562,8 @@ impl Default for CutParams {
             tab_count: 0,
             tab_width_mm: 1.0,
             cooldown_ms: 250,
+            z_step_mm: 0.0,
+            z_steps: 1,
         }
     }
 }
@@ -1343,5 +1356,24 @@ mod tests {
         let json = serde_json::to_string(&doc).unwrap();
         let back: Document = serde_json::from_str(&json).unwrap();
         assert_eq!(back, doc);
+    }
+
+    #[test]
+    fn cut_params_z_stepping_serde_defaults_and_round_trips() {
+        let legacy = r#"{"kerf_offset_mm":0.05,"inner_first":true,"tab_count":0,"tab_width_mm":1.0,"cooldown_ms":250}"#;
+        let parsed: CutParams = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.z_step_mm, 0.0);
+        assert_eq!(parsed.z_steps, 1);
+
+        let stepped = CutParams {
+            z_step_mm: 0.25,
+            z_steps: 5,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&stepped).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CutParams>(&encoded).unwrap(),
+            stepped
+        );
     }
 }

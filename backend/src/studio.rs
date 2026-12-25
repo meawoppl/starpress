@@ -6,7 +6,10 @@ use crate::geometry::{hull, on_field};
 use crate::library::History;
 use crate::{files, lock};
 use art::studio::{compile_document, AssetLookup, CompiledJob};
-use laser::records::{marking_studio, List, Stroke, StudioGroup};
+use laser::records::{
+    marking_studio, List, Stroke, StudioGroup, Z_MAX_PULSES, Z_MAX_TRAVEL_MM, Z_PULSES_PER_MM,
+    Z_SPEED_MM_S,
+};
 use serde::{Deserialize, Serialize};
 use shared::{
     bed_in_field, bed_to_galvo, Document, Level, ObjId, ObjectKind, Point, StudioDiagnostic,
@@ -35,6 +38,17 @@ pub struct Workspace<D> {
     pub doc: D,
 }
 
+/// One sequential step in a compiled Studio run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StudioStep {
+    /// Execute UV marking lists with mirrors only (Z locked).
+    Mark(Vec<List>),
+    /// Isolated dark Z-axis move in motor pulses (`< 0` steps head DOWN, `> 0` steps head UP).
+    MoveZ { pulses: i32 },
+    /// Return Z axis UP to the exact starting work-surface axis counter recorded at preflight.
+    ReturnZSurface,
+}
+
 /// A document ready for the laser, or the reasons why it is not.
 #[derive(Debug, PartialEq)]
 pub struct Compiled {
@@ -46,6 +60,8 @@ pub struct Compiled {
     pub polylines: usize,
     /// Empty unless the preview says it is valid.
     pub lists: Vec<List>,
+    /// Sequential execution plan (marking batches interleaved with isolated dark Z moves).
+    pub steps: Vec<StudioStep>,
     /// Every line in order, on the watched field.
     pub lines: Arc<Vec<(Point, Point)>>,
     /// Around everything that gets marked, in laser millimetres.
@@ -202,8 +218,24 @@ impl AssetLookup for Loaded {
     }
 }
 
+struct PlannedGroup {
+    group: StudioGroup,
+    z_step_mm: f64,
+    z_steps: u8,
+}
+
+impl PlannedGroup {
+    fn z_layers(&self) -> u8 {
+        if self.z_step_mm.is_finite() && self.z_step_mm > 0.0 && self.z_steps > 1 {
+            self.z_steps
+        } else {
+            1
+        }
+    }
+}
+
 /// The passes in laser millimetres. Checks again that everything is within the field.
-fn groups(job: &CompiledJob) -> Result<Vec<StudioGroup>, String> {
+fn groups(job: &CompiledJob) -> Result<Vec<PlannedGroup>, String> {
     let place = |p: Point| {
         if bed_in_field(p) {
             Ok(bed_to_galvo(p))
@@ -233,32 +265,112 @@ fn groups(job: &CompiledJob) -> Result<Vec<StudioGroup>, String> {
             }
         }
         if !strokes.is_empty() || !polylines.is_empty() {
-            out.push(StudioGroup {
-                pen: pass.pen,
-                strokes,
-                polylines,
-                cooldown_ms: pass.cooldown_ms,
+            out.push(PlannedGroup {
+                group: StudioGroup {
+                    pen: pass.pen,
+                    strokes,
+                    polylines,
+                    cooldown_ms: pass.cooldown_ms,
+                },
+                z_step_mm: pass.z_step_mm,
+                z_steps: pass.z_steps,
             });
         }
     }
     Ok(out)
 }
 
+fn z_move_seconds(pulses: i32) -> f64 {
+    f64::from(pulses.unsigned_abs()) / Z_PULSES_PER_MM / Z_SPEED_MM_S + 0.25
+}
+
 /// Everything the laser needs, worked out ahead of time, so that nothing is left to compute
 /// between the pedal and the first line.
 pub fn ready(doc: &Document, job: CompiledJob) -> Compiled {
-    let built = groups(&job).and_then(|groups| {
-        let lines = |g: &StudioGroup| g.lines().count() * usize::from(g.pen.passes);
-        if groups.iter().map(lines).sum::<usize>() > MOST_LINES {
+    let built = groups(&job).and_then(|planned| {
+        let lines = |p: &PlannedGroup| {
+            p.group.lines().count() * usize::from(p.group.pen.passes) * usize::from(p.z_layers())
+        };
+        if planned.iter().map(lines).sum::<usize>() > MOST_LINES {
             return Err("This is too much for one run. Use a coarser pitch or split it.".into());
         }
-        let lists = marking_studio(&groups).map_err(|e| e.to_string())?;
-        Ok((groups, lists))
+        let mut steps = Vec::new();
+        let mut lists = Vec::new();
+        let mut total_seconds = 0.0;
+        let mut pending: Vec<StudioGroup> = Vec::new();
+
+        let flush = |pending: &mut Vec<StudioGroup>,
+                     steps: &mut Vec<StudioStep>,
+                     lists: &mut Vec<List>,
+                     total_seconds: &mut f64|
+         -> Result<(), String> {
+            if pending.is_empty() {
+                return Ok(());
+            }
+            let batch = marking_studio(pending).map_err(|e| e.to_string())?;
+            pending.clear();
+            if !batch.is_empty() {
+                *total_seconds += batch.iter().map(|l| l.seconds).sum::<f64>();
+                lists.extend(batch.iter().cloned());
+                steps.push(StudioStep::Mark(batch));
+            }
+            Ok(())
+        };
+
+        for item in &planned {
+            let layers = item.z_layers();
+            if layers == 1 {
+                pending.push(item.group.clone());
+                continue;
+            }
+            flush(&mut pending, &mut steps, &mut lists, &mut total_seconds)?;
+            let total_drop = item.z_step_mm * f64::from(layers - 1);
+            if !total_drop.is_finite() || total_drop > Z_MAX_TRAVEL_MM {
+                return Err(format!(
+                    "Total Z step-down ({total_drop:.2} mm) exceeds the {Z_MAX_TRAVEL_MM:.1} mm safety limit."
+                ));
+            }
+            let step_pulses = (item.z_step_mm * Z_PULSES_PER_MM).round() as i32;
+            if step_pulses <= 0 {
+                return Err("Z step is smaller than one motor pulse (0.00125 mm).".into());
+            }
+            let total_pulses = i64::from(step_pulses) * i64::from(layers - 1);
+            if total_pulses > i64::from(Z_MAX_PULSES) {
+                return Err(format!(
+                    "Total Z step-down exceeds the {Z_MAX_TRAVEL_MM:.1} mm safety limit."
+                ));
+            }
+            let layer_lists =
+                marking_studio(std::slice::from_ref(&item.group)).map_err(|e| e.to_string())?;
+            if layer_lists.is_empty() {
+                continue;
+            }
+            let layer_seconds: f64 = layer_lists.iter().map(|l| l.seconds).sum();
+            let step_seconds = z_move_seconds(step_pulses);
+            for layer in 0..layers {
+                if layer > 0 {
+                    steps.push(StudioStep::MoveZ {
+                        pulses: -step_pulses,
+                    });
+                    total_seconds += step_seconds;
+                }
+                lists.extend(layer_lists.iter().cloned());
+                steps.push(StudioStep::Mark(layer_lists.clone()));
+                total_seconds += layer_seconds;
+            }
+            steps.push(StudioStep::ReturnZSurface);
+            total_seconds += z_move_seconds(total_pulses as i32);
+        }
+        flush(&mut pending, &mut steps, &mut lists, &mut total_seconds)?;
+        let groups: Vec<StudioGroup> = planned.into_iter().map(|p| p.group).collect();
+        Ok((groups, lists, steps, total_seconds))
     });
     let mut preview = job.preview;
     preview.doc_version = doc.version;
-    let (groups, lists) = match built {
-        Ok((groups, lists)) if preview.valid_to_arm && !lists.is_empty() => (groups, lists),
+    let (groups, lists, steps, total_seconds) = match built {
+        Ok((groups, lists, steps, total_seconds)) if preview.valid_to_arm && !lists.is_empty() => {
+            (groups, lists, steps, total_seconds)
+        }
         built => {
             preview.valid_to_arm = false;
             if let Err(message) = built {
@@ -272,7 +384,7 @@ pub fn ready(doc: &Document, job: CompiledJob) -> Compiled {
         }
     };
     if preview.valid_to_arm {
-        preview.total_seconds = lists.iter().map(|l| l.seconds).sum();
+        preview.total_seconds = total_seconds;
     }
     let strokes = || groups.iter().flat_map(StudioGroup::lines);
     Compiled {
@@ -282,6 +394,7 @@ pub fn ready(doc: &Document, job: CompiledJob) -> Compiled {
         strokes: groups.iter().map(|g| g.strokes.len()).sum(),
         polylines: groups.iter().map(|g| g.polylines.len()).sum(),
         lists,
+        steps,
         lines: Arc::new(
             strokes()
                 .map(|s| (on_field(s.from), on_field(s.to)))
@@ -441,6 +554,8 @@ mod tests {
                 color: Rgba::default(),
                 pen,
                 cooldown_ms: 0,
+                z_step_mm: 0.0,
+                z_steps: 1,
                 strokes: Vec::new(),
                 polylines: vec![(1, points, true)],
                 seconds: 0.0,
@@ -463,6 +578,8 @@ mod tests {
         assert_eq!(good.refusal(), None);
         assert_eq!((good.version, good.lines.len()), (doc.version, 3));
         assert!(good.preview.total_seconds > 0.0);
+        assert_eq!(good.steps.len(), 1);
+        assert!(matches!(good.steps[0], StudioStep::Mark(_)));
         // Right and down on the bed is towards -y and -x for the laser.
         assert!(good.outline.contains(&Point::new(-5.0, -2.0)));
         // And towards the lower right corner of the picture, where the watched field begins.
@@ -480,11 +597,35 @@ mod tests {
             (late, 2.0, true),
         ] {
             let bad = ready(&doc, job(pen, triangle(x).to_vec(), valid));
-            assert!(bad.refusal().is_some() && bad.lists.is_empty(), "{pen:?}");
+            assert!(
+                bad.refusal().is_some() && bad.lists.is_empty() && bad.steps.is_empty(),
+                "{pen:?}"
+            );
             assert!(!bad.preview.valid_to_arm);
         }
         let nothing = ready(&doc, job(LaserPen::cf_white(), Vec::new(), true));
         assert_eq!(nothing.refusal().unwrap(), "There is nothing to mark.");
+    }
+
+    #[test]
+    fn z_stepped_cut_builds_mark_move_return_steps() {
+        let doc = Document::new("z-cut");
+        let square = [(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (0.0, 5.0)]
+            .map(|(x, y)| Point::new(x, y))
+            .to_vec();
+        let mut cj = job(LaserPen::cf_white(), square, true);
+        cj.passes[0].z_step_mm = 0.25;
+        cj.passes[0].z_steps = 3;
+        let compiled = ready(&doc, cj);
+        assert_eq!(compiled.refusal(), None);
+        // Mark(layer 0), MoveZ(-200), Mark(layer 1), MoveZ(-200), Mark(layer 2), ReturnZSurface
+        assert_eq!(compiled.steps.len(), 6);
+        assert!(matches!(compiled.steps[0], StudioStep::Mark(_)));
+        assert_eq!(compiled.steps[1], StudioStep::MoveZ { pulses: -200 });
+        assert!(matches!(compiled.steps[2], StudioStep::Mark(_)));
+        assert_eq!(compiled.steps[3], StudioStep::MoveZ { pulses: -200 });
+        assert!(matches!(compiled.steps[4], StudioStep::Mark(_)));
+        assert_eq!(compiled.steps[5], StudioStep::ReturnZSurface);
     }
 
     #[test]

@@ -103,6 +103,8 @@ fn toolpath(doc: &Document, sides: usize, valid: bool) -> Arc<Compiled> {
             ..LaserPen::cf_white()
         },
         cooldown_ms: 0,
+        z_step_mm: 0.0,
+        z_steps: 1,
         strokes: Vec::new(),
         polylines: (0..sides / 4).map(polyline).collect(),
         seconds: 1.0,
@@ -1164,4 +1166,28 @@ fn red_pointer_calibration_saves_camera_even_with_door_open() {
         play.engine.task(play.now),
         Task::CalibratePointer
     ));
+}
+
+#[test]
+fn commanded_z_move_unlocks_and_relocks_axis_guard() {
+    let mut p = Play::studio();
+    p.studio_lit();
+    assert_eq!(p.engine.stop_request(p.now), None);
+
+    // Commanded Z move down by 200 pulses (+200 axis counter) must NOT cancel the run.
+    p.engine.begin_z_move();
+    p.axis += 200;
+    p.status();
+    assert_eq!(p.engine.stop_request(p.now), None);
+
+    // Re-lock at the new axis height: staying at the new height keeps running.
+    let new_axis = p.axis;
+    p.engine.end_z_move(new_axis);
+    p.status();
+    assert_eq!(p.engine.stop_request(p.now), None);
+
+    // Uncommanded head drift after re-locking MUST immediately cancel the run.
+    p.axis += 1;
+    p.status();
+    p.stopped_by("head");
 }

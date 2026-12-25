@@ -873,3 +873,54 @@ fn text_and_outlined_glyph_holes_stay_hollow() {
     let exported = export_svg(&doc);
     assert_eq!(exported.matches("<path").count(), 1);
 }
+
+#[test]
+fn cut_z_stepping_compiles_warns_and_enforces_25mm_limit() {
+    let mut doc = Document::default();
+    let base_op = LaserOp {
+        kind: OpKind::Cut(CutParams {
+            z_step_mm: 0.0,
+            z_steps: 1,
+            ..Default::default()
+        }),
+        ..LaserOp::default_cut()
+    };
+    let id = add(&mut doc, rect(10., 10.), base_op);
+    let flat = ok(&doc);
+
+    doc.get_mut(id).unwrap().op = OpBinding::Custom(LaserOp {
+        kind: OpKind::Cut(CutParams {
+            z_step_mm: 0.5,
+            z_steps: 4,
+            ..Default::default()
+        }),
+        ..LaserOp::default_cut()
+    });
+    let stepped = ok(&doc);
+    assert_eq!(stepped.passes[0].z_step_mm, 0.5);
+    assert_eq!(stepped.passes[0].z_steps, 4);
+    assert_eq!(stepped.preview.passes[0].passes, 4 * 4);
+    assert!(stepped.preview.total_seconds > flat.preview.total_seconds * 4.0);
+    assert!(stepped
+        .preview
+        .diagnostics
+        .iter()
+        .any(|d| d.level == Level::Warning && d.message.contains("Z-stepping enabled")));
+
+    // 26 mm total drop must be refused (6 cuts * 5.0 mm = 25.0 mm ok, 7 cuts = 30.0 mm refused).
+    doc.get_mut(id).unwrap().op = OpBinding::Custom(LaserOp {
+        kind: OpKind::Cut(CutParams {
+            z_step_mm: 5.0,
+            z_steps: 7,
+            ..Default::default()
+        }),
+        ..LaserOp::default_cut()
+    });
+    let too_deep = compile_document(&doc, &NoAssets);
+    assert!(!too_deep.preview.valid_to_arm);
+    assert!(too_deep
+        .preview
+        .diagnostics
+        .iter()
+        .any(|d| d.level == Level::Danger && d.message.contains("25.0 mm")));
+}

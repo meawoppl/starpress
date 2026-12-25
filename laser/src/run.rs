@@ -189,6 +189,146 @@ fn run_lists(
     Ok(Ended::Complete)
 }
 
+fn guard_z(s: &Status, ignore_door: bool, running: bool) -> Result<(), Fault> {
+    if s.inputs.pedal_down() {
+        return Err(Fault::Stopped("the pedal".into()));
+    }
+    if s.inputs.door_open() && !ignore_door {
+        return Err(Fault::Stopped("the door".into()));
+    }
+    require(s.inputs.resting(ignore_door), "a machine button was used")?;
+    require(s.outputs == OUTPUTS, "controller outputs changed")?;
+    require(s.device_flags == 0, "unexpected device flags")?;
+    require(
+        s.axis_flags == AXES_STILL || (running && s.axis_flags == AXES_BUSY),
+        "unexpected axis flags",
+    )?;
+    let known = match s.state {
+        0 | 2 => running || s.state == 0,
+        1 => running || s.idle == 1,
+        RUNNING => running && s.idle <= 1,
+        _ => false,
+    };
+    require(known, format!("controller state {}/{}", s.state, s.idle))
+}
+
+/// Moves the Z head by `pulses` (`800` pulses/mm; positive = UP away from bed, negative = DOWN
+/// into workpiece) as an isolated dark command with UV strictly off.
+///
+/// Returns the settled controller `axis` counter after the move completes.
+pub fn move_z(
+    link: &mut Link,
+    pulses: i32,
+    ignore_door: bool,
+    sequence: &mut dyn Sequence,
+    mut watch: impl FnMut(&Status) -> Result<Next, Fault>,
+) -> Result<i64, Fault> {
+    let before = preflight(link, Mode::Mark { ignore_door })?;
+    if pulses == 0 {
+        return Ok(before.axis);
+    }
+    let (body, seconds) = crate::records::z_move(pulses)?;
+    let expected_axis = before.axis - i64::from(pulses);
+    let result = move_z_inner(
+        link,
+        &body,
+        pulses.unsigned_abs(),
+        seconds,
+        before.axis,
+        ignore_door,
+        sequence,
+        &mut watch,
+    );
+    match (result, stop(link)) {
+        (Ok(_), Ok(())) => {
+            std::thread::sleep(Duration::from_millis(60));
+            let after = link.status()?;
+            guard_z(&after, ignore_door, false)?;
+            require(
+                (after.axis - expected_axis).abs() <= 16,
+                format!(
+                    "Z move ended at {} instead of expected {}",
+                    after.axis, expected_axis
+                ),
+            )?;
+            Ok(after.axis)
+        }
+        (Ok(_), Err(reset)) => Err(reset),
+        (Err(e), Ok(())) => Err(e),
+        (Err(e), Err(reset)) => Err(Fault::Usb(format!("{e}, and then {reset}"))),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn move_z_inner(
+    link: &mut Link,
+    body: &[u8],
+    count: u32,
+    seconds: f64,
+    before_axis: i64,
+    ignore_door: bool,
+    sequence: &mut dyn Sequence,
+    watch: &mut impl FnMut(&Status) -> Result<Next, Fault>,
+) -> Result<i64, Fault> {
+    let mut check = |link: &mut Link, running: bool| -> Result<(Status, Next), Fault> {
+        let s = link.status()?;
+        guard_z(&s, ignore_door, running)?;
+        let next = watch(&s)?;
+        Ok((s, next))
+    };
+    link.reset()?;
+    std::thread::sleep(Duration::from_millis(10));
+    link.clear()?;
+    let (s, next) = check(link, false)?;
+    require(s.cache == EMPTY_CACHE, "controller cache not empty")?;
+    require(s.axis == before_axis, "Z moved before command")?;
+    if next == Next::End {
+        return Err(Fault::Stopped("cancelled".into()));
+    }
+    link.require_no_receipt()?;
+    link.start()?;
+    std::thread::sleep(Duration::from_millis(1));
+    let (s, next) = check(link, true)?;
+    require(
+        (s.state, s.idle, s.cache) == (RUNNING, 1, EMPTY_CACHE) && s.axis == before_axis,
+        "controller not idle before Z move",
+    )?;
+    if next == Next::End {
+        return Err(Fault::Stopped("cancelled".into()));
+    }
+    let number = sequence.next()?;
+    let started = Instant::now();
+    link.submit(body, number)?;
+    let deadline = Duration::from_secs_f64((seconds + 2.5).max(2.0));
+    let mut prev_moved = 0u64;
+    let mut settled = 0u32;
+    loop {
+        let (s, next) = check(link, true)?;
+        if next == Next::End {
+            return Err(Fault::Stopped("cancelled".into()));
+        }
+        let moved = (s.axis - before_axis).unsigned_abs();
+        require(
+            moved <= u64::from(count) + 16,
+            "Z axis travelled further than requested",
+        )?;
+        let done = s.state <= 1 || (s.state == RUNNING && s.idle == 1);
+        let stationary = done && s.axis_flags == AXES_STILL && moved > 0;
+        settled = if stationary && moved == prev_moved {
+            settled + 1
+        } else {
+            u32::from(stationary)
+        };
+        prev_moved = moved;
+        let elapsed = started.elapsed();
+        if settled >= 2 && elapsed >= Duration::from_millis(80) {
+            return Ok(s.axis);
+        }
+        require(elapsed < deadline, "Z move did not finish in time")?;
+        std::thread::sleep(Duration::from_millis(12));
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PedalEvent {
     Pressed,

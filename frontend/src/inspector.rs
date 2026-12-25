@@ -253,6 +253,14 @@ fn op_editor(p: &OpEditorProps) -> Html {
             let cb4 = p.on_change.clone();
             let cb5 = p.on_change.clone();
             let cb6 = p.on_change.clone();
+            let cb7 = p.on_change.clone();
+            let cb8 = p.on_change.clone();
+            let z_active = cut.z_step_mm > 0.0 && cut.z_steps > 1;
+            let z_total_drop = if z_active {
+                cut.z_step_mm * f64::from(cut.z_steps - 1)
+            } else {
+                0.0
+            };
             html! {
                 <div class="param-grid">
                     <label class="num-field">
@@ -299,6 +307,47 @@ fn op_editor(p: &OpEditorProps) -> Html {
                                 }
                             })} />
                     </label>
+                    <label class="num-field">
+                        <span>{ "Z Cuts (N)" }</span>
+                        <input type="number" step="1" min="1" max="50" value={cut.z_steps.max(1).to_string()}
+                            onchange={Callback::from(move |e: Event| {
+                                if let Some(v) = parse_u32(&e) {
+                                    let mut n = op;
+                                    n.kind = OpKind::Cut(CutParams { z_steps: v.clamp(1, 50) as u8, ..cut });
+                                    cb7.emit(n);
+                                }
+                            })} />
+                    </label>
+                    <label class="num-field">
+                        <span>{ "Z Step ↓ mm" }</span>
+                        <input type="number" step="0.05" min="0.0" max="5.0" value={format!("{:.2}", cut.z_step_mm)}
+                            onchange={Callback::from(move |e: Event| {
+                                if let Some(v) = parse_f64(&e) {
+                                    let step = v.clamp(0.0, 5.0);
+                                    let z_steps = if step > 0.0 && cut.z_steps <= 1 { 2 } else { cut.z_steps.max(1) };
+                                    let mut n = op;
+                                    n.kind = OpKind::Cut(CutParams { z_step_mm: step, z_steps, ..cut });
+                                    cb8.emit(n);
+                                }
+                            })} />
+                    </label>
+                    { if z_active {
+                        if z_total_drop > 25.0 {
+                            html! {
+                                <div class="pen-status invalid" style="grid-column: span 2">
+                                    { format!("Total Z drop −{z_total_drop:.2} mm exceeds 25.0 mm safety limit") }
+                                </div>
+                            }
+                        } else {
+                            html! {
+                                <div class="pen-status untested" style="grid-column: span 2">
+                                    { format!("↓ {} cuts · −{:.2} mm/step (−{z_total_drop:.2} mm total), returns to work surface", cut.z_steps, cut.z_step_mm) }
+                                </div>
+                            }
+                        }
+                    } else {
+                        html! {}
+                    } }
                     <label class="check-field">
                         <input type="checkbox" checked={cut.inner_first} onchange={Callback::from(move |e: Event| {
                             let mut n = op;

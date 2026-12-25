@@ -3,9 +3,10 @@
 use crate::camera::Frame;
 use crate::engine::{Engine, Firing, Task};
 use crate::lock;
+use crate::studio::StudioStep;
 use laser::link::{Link, Status, Transport};
-use laser::records::{framing_polygons, marking, moving, List};
-use laser::run::{preflight, run, stop, Mode, Next, Pedal};
+use laser::records::{framing_polygons, marking, moving, List, Z_PULSES_PER_MM};
+use laser::run::{move_z, preflight, run, stop, Mode, Next, Pedal};
 use laser::store::Store;
 use laser::{profile, Fault};
 use shared::{Level, Point};
@@ -90,12 +91,27 @@ fn watch_inputs(engine: &Mutex<Engine>, pedal: &mut Pedal, s: &Status) -> bool {
 
 /// Decides about every status while marking. Of the lists, `taken` are out of the queue. The
 /// newest is sent as soon as this says go, and only then counts as `sent`.
+#[cfg(test)]
 pub fn supervise(
     e: &mut Engine,
     status: &Status,
     lists: &[List],
     taken: usize,
     sent: &mut usize,
+    now: Instant,
+) -> Result<Next, Fault> {
+    supervise_step(e, status, lists, taken, sent, 0, lists.len().max(1), now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn supervise_step(
+    e: &mut Engine,
+    status: &Status,
+    lists: &[List],
+    taken: usize,
+    sent: &mut usize,
+    done_units: usize,
+    total_units: usize,
     now: Instant,
 ) -> Result<Next, Fault> {
     e.inputs(status, now);
@@ -108,7 +124,7 @@ pub fn supervise(
     if taken > *sent {
         *sent = taken;
         let i = taken - 1;
-        let part = i as f32 / lists.len() as f32;
+        let part = (done_units + i) as f32 / total_units.max(1) as f32;
         e.progress(!lists[i].is_dark(), part, lists[i].finished + 1);
     }
     Ok(Next::Go)
@@ -448,21 +464,21 @@ impl Laser {
             ignore_door: firing.ignore_door,
         };
         // The pointer may have left the mirrors anywhere.
-        let ready = moving(&[(Point::default(), 40_000)], false)
-            .and_then(|centre| {
-                let work = match &firing.studio {
-                    Some(compiled) => compiled.lists.clone(),
-                    None => marking(&firing.groups)?,
-                };
-                Ok((centre, work))
-            })
-            .and_then(|(centre, mut lists)| {
-                lists.insert(0, centre);
-                preflight(&mut s.link, mode)?;
-                Ok(lists)
-            });
-        let lists: Vec<List> = match ready {
-            Ok(lists) => lists,
+        let ready = moving(&[(Point::default(), 40_000)], false).and_then(|centre| {
+            let mut steps = match &firing.studio {
+                Some(compiled) => compiled.steps.clone(),
+                None => vec![StudioStep::Mark(marking(&firing.groups)?)],
+            };
+            if let Some(StudioStep::Mark(first)) = steps.first_mut() {
+                first.insert(0, centre);
+            } else {
+                steps.insert(0, StudioStep::Mark(vec![centre]));
+            }
+            let surface_axis = preflight(&mut s.link, mode)?.axis;
+            Ok((steps, surface_axis))
+        });
+        let (steps, surface_axis) = match ready {
+            Ok(pair) => pair,
             Err(e) => {
                 lock(&self.engine).not_started(&e.to_string());
                 return if lost(&e) { Err(e) } else { Ok(()) };
@@ -474,52 +490,191 @@ impl Laser {
             engine.fail(e.to_string());
             return Ok(());
         }
-        tracing::info!("marking {}: {} lists", firing.name, lists.len());
+        let total_units: usize = steps
+            .iter()
+            .map(|step| match step {
+                StudioStep::Mark(lists) => lists.len(),
+                StudioStep::MoveZ { .. } | StudioStep::ReturnZSurface => 1,
+            })
+            .sum::<usize>()
+            .max(1);
+        tracing::info!(
+            "marking {}: {} steps ({} units)",
+            firing.name,
+            steps.len(),
+            total_units
+        );
         let engine = &self.engine;
-        let taken = Cell::new(0);
-        let mut sent = 0;
-        let work = lists.iter().map(|list| {
-            taken.set(taken.get() + 1);
-            Ok(list.clone())
-        });
-        let result = run(&mut s.link, work, mode, &mut s.store, |status| {
-            supervise(
-                &mut lock(engine),
-                status,
-                &lists,
-                taken.get(),
-                &mut sent,
-                Instant::now(),
-            )
-        });
+        let mut done_units = 0usize;
+        let mut current_axis = surface_axis;
+        let mut last_finished = 0usize;
+        let mut last_begun = 0usize;
+        let mut result: Result<(), Fault> = Ok(());
+
+        for step in &steps {
+            match step {
+                StudioStep::Mark(step_lists) => {
+                    let taken = Cell::new(0);
+                    let mut sent = 0;
+                    let work = step_lists.iter().map(|list| {
+                        taken.set(taken.get() + 1);
+                        Ok(list.clone())
+                    });
+                    let step_res = run(&mut s.link, work, mode, &mut s.store, |status| {
+                        supervise_step(
+                            &mut lock(engine),
+                            status,
+                            step_lists,
+                            taken.get(),
+                            &mut sent,
+                            done_units,
+                            total_units,
+                            Instant::now(),
+                        )
+                    });
+                    let after = |lists_done: usize| match lists_done {
+                        0 => 0,
+                        n => step_lists[n - 1].finished,
+                    };
+                    match step_res {
+                        Ok(_) => {
+                            last_finished = after(step_lists.len());
+                            last_begun = last_finished;
+                            done_units += step_lists.len();
+                        }
+                        Err(e) => {
+                            last_finished = after(sent.saturating_sub(1));
+                            last_begun = if sent == 0 { 0 } else { after(sent) + 1 };
+                            result = Err(e);
+                            break;
+                        }
+                    }
+                }
+                StudioStep::MoveZ { pulses } => {
+                    let pulses = *pulses;
+                    if pulses == 0 {
+                        done_units += 1;
+                        continue;
+                    }
+                    tracing::info!(
+                        "Z step: {:+} pulses ({:+.3} mm)",
+                        pulses,
+                        f64::from(pulses) / Z_PULSES_PER_MM
+                    );
+                    lock(engine).begin_z_move();
+                    let z_res = move_z(
+                        &mut s.link,
+                        pulses,
+                        firing.ignore_door,
+                        &mut s.store,
+                        |status| {
+                            let now = Instant::now();
+                            let mut e = lock(engine);
+                            e.inputs(status, now);
+                            if let Some(by) = e.stop_request(now) {
+                                return Err(Fault::Stopped(by));
+                            }
+                            Ok(Next::Go)
+                        },
+                    );
+                    match z_res {
+                        Ok(axis) => {
+                            current_axis = axis;
+                            done_units += 1;
+                            let mut e = lock(engine);
+                            e.end_z_move(axis);
+                            e.progress(false, done_units as f32 / total_units as f32, 0);
+                        }
+                        Err(e) => {
+                            lock(engine).end_z_move(current_axis);
+                            result = Err(e);
+                            break;
+                        }
+                    }
+                }
+                StudioStep::ReturnZSurface => {
+                    let return_pulses = match i32::try_from(current_axis - surface_axis) {
+                        Ok(p) => p,
+                        Err(_) => {
+                            result = Err(Fault::Check("Z return delta overflow".into()));
+                            break;
+                        }
+                    };
+                    if return_pulses == 0 {
+                        done_units += 1;
+                        continue;
+                    }
+                    tracing::info!(
+                        "returning Z to work surface: {:+} pulses ({:+.3} mm)",
+                        return_pulses,
+                        f64::from(return_pulses) / Z_PULSES_PER_MM
+                    );
+                    lock(engine).begin_z_move();
+                    let z_res = move_z(
+                        &mut s.link,
+                        return_pulses,
+                        firing.ignore_door,
+                        &mut s.store,
+                        |status| {
+                            let now = Instant::now();
+                            let mut e = lock(engine);
+                            e.inputs(status, now);
+                            if let Some(by) = e.stop_request(now) {
+                                return Err(Fault::Stopped(by));
+                            }
+                            Ok(Next::Go)
+                        },
+                    );
+                    match z_res {
+                        Ok(axis) => {
+                            current_axis = axis;
+                            done_units += 1;
+                            let mut e = lock(engine);
+                            e.end_z_move(axis);
+                            e.progress(false, done_units as f32 / total_units as f32, 0);
+                        }
+                        Err(e) => {
+                            lock(engine).end_z_move(current_axis);
+                            result = Err(e);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         s.pedal = Pedal::default();
-        let after = |lists_done: usize| match lists_done {
-            0 => 0,
-            n => lists[n - 1].finished,
-        };
         let now = Instant::now;
         match result {
             Ok(_) => {
-                let all = after(lists.len());
                 // The job is saved first. The other way round, a crash in between would
                 // offer the same pieces again.
-                if lock(engine).marked(firing, all, all, None, now()) {
+                if lock(engine).marked(firing, last_finished, last_finished, None, now()) {
                     s.store.settle()?;
                 }
                 s.store.log("marked", &firing.name)
             }
             Err(e) => {
-                let begun = if sent == 0 { 0 } else { after(sent) + 1 };
                 tracing::error!("marking was interrupted: {e}");
-                let note = serde_json::json!({"shot": firing.name, "error": e.to_string()});
+                let z_offset_mm = (surface_axis - current_axis) as f64 / Z_PULSES_PER_MM;
+                let note = serde_json::json!({
+                    "shot": firing.name,
+                    "error": e.to_string(),
+                    "z_offset_mm": z_offset_mm,
+                });
                 let logged = s.store.log("interrupted", note);
-                lock(engine).marked(
-                    firing,
-                    after(sent.saturating_sub(1)),
-                    begun,
-                    Some(&e),
-                    now(),
-                );
+                {
+                    let mut eng = lock(engine);
+                    eng.marked(firing, last_finished, last_begun, Some(&e), now());
+                    if current_axis != surface_axis {
+                        eng.notify(
+                            Level::Warning,
+                            format!(
+                                "Z head left {:+.2} mm from starting work surface (not auto-moved on stop).",
+                                z_offset_mm
+                            ),
+                        );
+                    }
+                }
                 logged?;
                 if lost(&e) {
                     Err(e)

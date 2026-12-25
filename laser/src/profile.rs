@@ -110,6 +110,18 @@ fn verify(p: &Value) -> Result<(), Fault> {
             && door["bEnable"] == json!(true)
             && door["bLevel"] == json!(true),
         "the machine's door input changed",
+    )?;
+    let z = &p["ExtMark"]["axisZParExt"];
+    let ax = &z["axset"];
+    require(
+        same(&ax["axisId"], &json!(1))
+            && ax["axisEnable"] == json!(true)
+            && ax["bRevRot"] == json!(true)
+            && same(&ax["pitchPulse"], &json!(3200))
+            && same(&ax["screwPitch"], &json!(4))
+            && same(&ax["gearRatio"], &json!(1))
+            && same(&z["mvMode"], &json!(0)),
+        "the machine's Z-axis profile changed",
     )
 }
 
@@ -135,7 +147,14 @@ mod tests {
                 "moOnTime": 0, "powerEnable": false, "pwmEnable": true,
                 "pwmPulseInverse": false
             } },
-            "ExIo": { "doorGpi": { "bEnable": true, "bLevel": true, "index": 1 } }
+            "ExIo": { "doorGpi": { "bEnable": true, "bLevel": true, "index": 1 } },
+            "ExtMark": { "axisZParExt": {
+                "mvMode": 0,
+                "axset": {
+                    "axisId": 1, "axisEnable": true, "bRevRot": true,
+                    "pitchPulse": 3200, "screwPitch": 4, "gearRatio": 1
+                }
+            } }
         })
     }
 
@@ -150,6 +169,8 @@ mod tests {
             ("/r_Laser/uvPar/powerEnable", Value::Null),
             ("/ExIo/doorGpi/bEnable", json!(false)),
             ("/ExIo/doorGpi/bLevel", Value::Null),
+            ("/ExtMark/axisZParExt/axset/pitchPulse", json!(1600)),
+            ("/ExtMark/axisZParExt/axset/bRevRot", json!(false)),
         ] {
             let mut p = stored();
             *p.pointer_mut(path).unwrap() = value;

@@ -35,6 +35,10 @@ pub struct CompiledPass {
     pub color: Rgba,
     pub pen: LaserPen,
     pub cooldown_ms: u32,
+    /// Downward Z step in millimetres between Z-stepped cut layers (0 = flat).
+    pub z_step_mm: f64,
+    /// Total number of Z layers to execute for this pass (1 = flat).
+    pub z_steps: u8,
     /// Discrete mark segments in bed mm with originating object id.
     pub strokes: Vec<(ObjId, Point, Point)>,
     /// Continuous polylines in bed mm with originating object id and `closed` flag.

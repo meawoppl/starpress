@@ -886,3 +886,88 @@ async fn red_pointer_calibration_succeeds_without_firing_uv() {
     // And camera.json must be persisted to disk.
     assert!(dir.path().join("camera.json").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn studio_cut_z_stepping_steps_down_and_returns_to_surface() {
+    let dir = tempfile::tempdir().unwrap();
+    let bed = Bed(start(&config(dir.path()), true).unwrap());
+    let wait = Instant::now() + Duration::from_secs(10);
+    loop {
+        let live = lock(&bed.0.engine).live(Instant::now());
+        if live.machine.connected && live.frames_per_second > 0.0 {
+            break;
+        }
+        assert!(Instant::now() < wait, "simulator never came online");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    bed.show(WorkspaceMode::Studio).await;
+    let mut doc = Document::new("z-step-cut");
+    let id = doc.alloc_id();
+    let mut cut_op = shared::LaserOp::default_cut();
+    cut_op.pen.passes = 1;
+    cut_op.kind = shared::OpKind::Cut(shared::CutParams {
+        kerf_offset_mm: 0.0,
+        tab_count: 0,
+        cooldown_ms: 0,
+        z_step_mm: 0.25,
+        z_steps: 3,
+        ..Default::default()
+    });
+    doc.objects.push(shared::SceneObject {
+        id,
+        name: "Square Cut".into(),
+        parent: None,
+        visible: true,
+        locked: false,
+        order: 0,
+        transform: shared::Transform2D::translate(-5.0, -5.0),
+        kind: shared::ObjectKind::Primitive(shared::PrimitiveShape::Rect {
+            width: 10.0,
+            height: 10.0,
+            corner_radius: 0.0,
+        }),
+        op: shared::OpBinding::Custom(cut_op),
+        swatch_color: None,
+    });
+    bed.send(ClientMsg::UpdateDocument { doc: Box::new(doc) });
+    let compiled = bed.compiled().await;
+    assert_eq!(
+        compiled.refusal(),
+        None,
+        "{:?}",
+        compiled.preview.diagnostics
+    );
+    assert_eq!(compiled.steps.len(), 6);
+
+    let initial_axis = bed.0.bench.as_ref().unwrap().board.lock().axis;
+    bed.send(ClientMsg::ArmStudio {
+        ignore_door: false,
+        ignore_calibration: true,
+    });
+    bed.until("ready", |p| *p == Phase::Ready).await;
+    bed.click().await;
+    bed.until("marking", |p| matches!(p, Phase::Marking { .. }))
+        .await;
+    bed.until("completed", |p| {
+        !matches!(p, Phase::Checking | Phase::Marking { .. })
+    })
+    .await;
+
+    assert_eq!(bed.phase(), Phase::Disarmed, "{:?}", bed.said());
+    let (final_axis, z_moves, marks) = {
+        let board = bed.0.bench.as_ref().unwrap().board.lock();
+        (board.axis, board.z_moves.clone(), board.marks.clone())
+    };
+    assert_eq!(z_moves, vec![-200, -200, 400]);
+    assert_eq!(final_axis, initial_axis);
+    // 3 layers of a 10x10 mm square (40 mm perimeter each = 120 mm total cut length).
+    assert_eq!(marks.len() % 3, 0);
+    assert!(marks.len() >= compiled.lines.len() * 3);
+    let total_mm: f64 = marks.iter().map(|s| s.from.distance(s.to)).sum();
+    assert!(
+        (total_mm - 120.0).abs() < 0.2,
+        "expected ~120.0 mm across 3 cut layers, got {total_mm:.3} mm"
+    );
+    assert!(!dir.path().join("laser/unconfirmed.json").exists());
+}

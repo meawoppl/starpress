@@ -28,10 +28,19 @@ const POINTER_MM_S: f64 = 80.0;
 const POINTER_STEP_US: u32 = 45_000;
 const POINTER_STEPS: usize = 4;
 
+/// Z-axis pulses per millimetre on the Omni X (`pitchPulse=3200`, `screwPitch=4`, `gearRatio=1`).
+pub const Z_PULSES_PER_MM: f64 = 800.0;
+/// Gentle Z cruise speed used for automated cut stepping (800 pulses/s = 1.0 mm/s).
+pub const Z_SPEED_MM_S: f64 = 1.0;
+/// Maximum permitted total Z travel in a single automated cut job (mm).
+pub const Z_MAX_TRAVEL_MM: f64 = 25.0;
+pub const Z_MAX_PULSES: u32 = 20_000;
+
 pub(crate) const TRAVEL: u16 = 0x241;
 pub(crate) const MARK: u16 = 0x245;
 pub(crate) const LASER_GATE: u16 = 0x210;
 pub(crate) const RED: u16 = 0x212;
+pub(crate) const AXIS_MOVE: u16 = 0x3a0;
 const LENS: u16 = 0x221;
 const PREIONISATION: u16 = 0x21b;
 const DELAY: u16 = 0xa00;
@@ -648,6 +657,40 @@ pub fn target(data: &[u8]) -> Point {
     )
 }
 
+/// Builds an isolated Z-axis move list (`0x03a0` paired-axis move + `1 ms` settle delay, UV off).
+///
+/// `pulses` uses the verified Omni X scaling (`800` pulses/mm):
+/// - Positive `pulses` moves the head **UP** (away from the bed; controller `axis` decreases).
+/// - Negative `pulses` moves the head **DOWN** (into the workpiece; controller `axis` increases).
+///
+/// Returns `(raw_list_body, estimated_seconds)`.
+pub fn z_move(pulses: i32) -> Result<(Vec<u8>, f64), Fault> {
+    let count = pulses.unsigned_abs();
+    require(
+        count > 0 && count <= Z_MAX_PULSES,
+        "Z move outside safe 25 mm limit",
+    )?;
+    // Axis 1 is reversed on Omni X (`bRevRot = true`): bit 1 set (0x02) = UP, 0x00 = DOWN.
+    let dir = if pulses > 0 { 2u8 } else { 0u8 };
+    let mut payload = Vec::with_capacity(24);
+    payload.push(dir);
+    payload.push(0);
+    payload.extend(0u32.to_be_bytes()); // axis 0 pulses (inactive)
+    payload.extend(count.to_be_bytes()); // axis 1 (Z) pulses
+    payload.extend(2000u16.to_be_bytes()); // axis 0 start pps (Studio default)
+    payload.extend(10_000u16.to_be_bytes()); // axis 0 run pps (Studio default)
+    payload.push(255); // axis 0 ramp ms (Studio default)
+    payload.extend(0u16.to_be_bytes()); // axis 1 start pps (0)
+    payload.extend(800u16.to_be_bytes()); // axis 1 run pps (1 mm/s)
+    payload.push(100); // axis 1 ramp ms (100 ms)
+    payload.extend(4800u16.to_be_bytes()); // axis 0 ramp pulses (Studio default)
+    payload.extend(40u16.to_be_bytes()); // axis 1 ramp pulses (40)
+    let mut body = record(AXIS_MOVE, &payload);
+    body.extend(delay(1000));
+    let seconds = f64::from(count) / (Z_PULSES_PER_MM * Z_SPEED_MM_S) + 0.12;
+    Ok((body, seconds))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,5 +702,43 @@ mod tests {
         assert_eq!(around(&square, 15.0), (Point::new(10.0, 5.0), 40.0));
         assert_eq!(around(&square, 35.0).0, Point::new(0.0, 5.0));
         assert_eq!(around(&square, 45.0).0, Point::new(5.0, 0.0));
+    }
+
+    #[test]
+    fn z_move_matches_verified_omni_x_packet_layout() {
+        // +100 pulses (+0.125 mm UP): dir=2, count=100, followed by 1 ms settle delay.
+        let (up, sec_up) = z_move(100).unwrap();
+        assert_eq!(up.len(), 36);
+        assert!(sec_up > 0.2 && sec_up < 0.3);
+        let expected_up: [u8; 36] = [
+            0x03, 0xa0, 28, 0, // header
+            2, 0, // dir = UP (bit 1), pad
+            0, 0, 0, 0, // axis 0 pulses = 0
+            0, 0, 0, 100, // axis 1 pulses = 100
+            0x07, 0xd0, // 2000
+            0x27, 0x10, // 10000
+            255,  // 255
+            0, 0, // 0
+            0x03, 0x20, // 800
+            100,  // 100 ms
+            0x12, 0xc0, // 4800
+            0x00, 0x28, // 40
+            0x0a, 0x00, 8, 0, // delay header
+            0, 0, 0x07, 0xd0, // 2 * 1000 = 2000
+        ];
+        assert_eq!(up.as_slice(), &expected_up);
+
+        // -200 pulses (-0.250 mm DOWN): dir=0, count=200.
+        let (down, _) = z_move(-200).unwrap();
+        assert_eq!(down[4], 0);
+        assert_eq!(
+            u32::from_be_bytes([down[10], down[11], down[12], down[13]]),
+            200
+        );
+
+        // Out-of-range moves are refused.
+        assert!(z_move(0).is_err());
+        assert!(z_move(25_000).is_err());
+        assert!(z_move(-25_000).is_err());
     }
 }

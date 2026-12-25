@@ -130,6 +130,8 @@ enum Run {
         seen: Instant,
         /// Whether the newest frame was one.
         fine: bool,
+        /// True only while executing a commanded dark Z-axis step between cut passes.
+        z_moving: bool,
         consent: Consent,
     },
     /// Looking for the calibration dots just marked.
@@ -1496,11 +1498,14 @@ impl Engine {
         self.drop_stale_press(now);
         let ready = self.phase(now) == Phase::Ready;
         self.rested = ready && (self.rested || !self.machine.pedal_down);
-        let agreed = match &self.run {
-            Run::Checking { consent, .. } | Run::Marking { consent, .. } => consent.axis,
+        let (agreed, z_moving) = match &self.run {
+            Run::Checking { consent, .. } => (consent.axis, false),
+            Run::Marking {
+                consent, z_moving, ..
+            } => (consent.axis, *z_moving),
             _ => return,
         };
-        if s.axis != agreed {
+        if !z_moving && s.axis != agreed {
             self.cancel("the head moving");
         }
         if self.machine.door_open && !self.ignore_door {
@@ -1626,9 +1631,28 @@ impl Engine {
             slips: 0,
             seen,
             fine: true,
+            z_moving: false,
             consent,
         };
         Some(Ok(firing))
+    }
+
+    /// Marks the Z axis as intentionally moving during an isolated dark Z step between cut passes.
+    pub fn begin_z_move(&mut self) {
+        if let Run::Marking { z_moving, .. } = &mut self.run {
+            *z_moving = true;
+        }
+    }
+
+    /// Re-locks the consented Z-axis counter after a commanded Z move finishes.
+    pub fn end_z_move(&mut self, axis: i64) {
+        if let Run::Marking {
+            consent, z_moving, ..
+        } = &mut self.run
+        {
+            consent.axis = axis;
+            *z_moving = false;
+        }
     }
 
     /// Nothing was sent to the laser after all.
