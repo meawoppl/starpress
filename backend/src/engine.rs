@@ -15,7 +15,7 @@ use laser::run::PedalEvent;
 use laser::Fault;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use shared::{
-    bed_in_field, bed_to_galvo, homography, Calibration as Calibrated, ClientMsg, Document,
+    bed_in_field, homography, BedOrientation, Calibration as Calibrated, ClientMsg, Document,
     Guidance, Level, Live, Machine, Phase, Point, RunRecord, TagSeen, Tracking, WorkspaceMode,
     VIEWS_WANTED,
 };
@@ -225,6 +225,7 @@ pub struct Engine {
     pub camera: Option<Camera>,
     pub job: Option<Job>,
     workspace: WorkspaceMode,
+    orientation: BedOrientation,
     doc: Arc<Document>,
     /// Made from the document, though maybe from an older version of it.
     compiled: Option<Arc<Compiled>>,
@@ -369,6 +370,7 @@ impl Engine {
             camera: None,
             job: None,
             workspace: WorkspaceMode::default(),
+            orientation: BedOrientation::default(),
             doc: Arc::default(),
             compiled: None,
             framing: None,
@@ -425,6 +427,7 @@ impl Engine {
         match saved {
             Ok(Some(saved)) => {
                 self.workspace = saved.mode;
+                self.orientation = saved.orientation.normalized();
                 self.doc = Arc::new(saved.doc);
             }
             Ok(None) => {}
@@ -548,6 +551,10 @@ impl Engine {
         self.workspace
     }
 
+    pub fn orientation(&self) -> BedOrientation {
+        self.orientation
+    }
+
     /// The current document. It is a new allocation whenever browsers should hear about it.
     pub fn doc(&self) -> Arc<Document> {
         self.doc.clone()
@@ -557,21 +564,22 @@ impl Engine {
         self.compiled.clone()
     }
 
-    /// The document, while there is no toolpath for it yet.
-    pub fn uncompiled(&self) -> Option<Arc<Document>> {
+    /// The document and bed orientation, while there is no toolpath for them yet.
+    pub fn uncompiled(&self) -> Option<(Arc<Document>, BedOrientation)> {
         let stale = self.current().is_none();
-        stale.then(|| self.doc())
+        stale.then(|| (self.doc(), self.orientation))
     }
 
-    /// The toolpath of exactly the current document.
+    /// The toolpath of exactly the current document and bed orientation.
     fn current(&self) -> Option<&Arc<Compiled>> {
-        let current = |c: &&Arc<Compiled>| c.version == self.doc.version;
+        let current =
+            |c: &&Arc<Compiled>| c.version == self.doc.version && c.orientation == self.orientation;
         self.compiled.as_ref().filter(current)
     }
 
-    /// A toolpath is ready. If the document has changed meanwhile, it is of no use.
+    /// A toolpath is ready. If the document or orientation changed meanwhile, it is of no use.
     pub fn compiled(&mut self, compiled: Arc<Compiled>) {
-        if compiled.version == self.doc.version {
+        if compiled.version == self.doc.version && compiled.orientation == self.orientation {
             self.compiled = Some(compiled);
         }
     }
@@ -780,13 +788,37 @@ impl Engine {
                             "The pointer cannot trace that. Keep it inside the laser field.".into(),
                         );
                     } else {
+                        let orient = self.orientation;
                         self.framing = Some(
                             outlines
                                 .into_iter()
-                                .map(|poly| poly.into_iter().map(bed_to_galvo).collect())
+                                .map(|poly| {
+                                    poly.into_iter().map(|p| orient.bed_to_galvo(p)).collect()
+                                })
                                 .collect(),
                         );
                     }
+                }
+            }
+            ClientMsg::SetBedOrientation { orientation } => {
+                let next = orientation.normalized();
+                if self.occupied() {
+                    self.notify(Level::Warning, "Wait for the laser to finish.".into());
+                } else if next != self.orientation {
+                    if self.busy() {
+                        self.cancel("a change to the camera orientation");
+                    } else {
+                        if self.mode != Mode::Off {
+                            self.notify(
+                                Level::Warning,
+                                "Disarmed, because the camera orientation changed.".into(),
+                            );
+                        }
+                        self.disarm();
+                    }
+                    self.framing = None;
+                    self.orientation = next;
+                    self.compiled = None;
                 }
             }
             ClientMsg::Calibrate { ignore_door } => {
@@ -1953,6 +1985,7 @@ impl Engine {
                 (_, None) => Calibrated::Missing,
             },
             camera_map: shown.as_camera_map(),
+            bed_orientation: self.orientation,
             picture: sight.map_or((2028, 1520), |s| s.picture),
             tags: sight.map_or(Vec::new(), |s| s.tags.clone()),
             tracking,

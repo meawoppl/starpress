@@ -365,6 +365,7 @@ main.studio-layout {
 .op-editor { display: flex; flex-direction: column; gap: 8px; }
 .preset-picker { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
 .seg-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; background: var(--ground); padding: 3px; border-radius: 7px; border: 1px solid var(--line); }
+.seg-tabs.quad { grid-template-columns: repeat(4, 1fr); }
 .seg-tabs.small { grid-template-columns: repeat(3, 1fr); }
 .seg-tabs.pair { grid-template-columns: repeat(2, 1fr); }
 .seg-tabs button { min-height: 27px; padding: 2px 4px; font-size: 11px; border: 0; background: transparent; color: var(--muted); border-radius: 5px; }

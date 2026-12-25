@@ -10,9 +10,9 @@ use crate::webgl_video::WebGlVideo;
 use gloo_events::{EventListener, EventListenerOptions};
 use gloo_timers::callback::Interval;
 use shared::{
-    Bounds, ClientMsg, Document, LaserOp, ObjId, ObjectKind, OpBinding, OpKind, PathCmd, Phase,
-    Point, PrimitiveShape, Rgba, SceneObject, ToolpathPreview, Transform2D, VectorPath,
-    FIELD_HALF_MM, STUDIO_ASSETS_PATH, VIDEO_PATH,
+    BedOrientation, Bounds, ClientMsg, Document, LaserOp, ObjId, ObjectKind, OpBinding, OpKind,
+    PathCmd, Phase, Point, PrimitiveShape, Rgba, SceneObject, ToolpathPreview, Transform2D,
+    VectorPath, FIELD_HALF_MM, STUDIO_ASSETS_PATH, VIDEO_PATH,
 };
 use std::fmt::Write as _;
 use wasm_bindgen::JsCast;
@@ -1146,6 +1146,9 @@ pub fn studio_stage(p: &Props) -> Html {
     let inv_scale = 1.0 / vp.px_per_mm;
 
     let camera_map = live.map_or_else(Default::default, |l| l.camera_map);
+    let orientation = live.map_or_else(BedOrientation::default, |l| l.bed_orientation);
+    let orient_busy =
+        live.is_some_and(|l| matches!(l.phase, Phase::Marking { .. } | Phase::Checking));
     let picture = live.map_or((2028, 1520), |l| l.picture);
     let source = format!("{VIDEO_PATH}?{}", state.connection);
 
@@ -1748,7 +1751,11 @@ pub fn studio_stage(p: &Props) -> Html {
         html! {
             <g class="bed-tags" pointer-events="none">
                 { for l.tags.iter().map(|t| {
-                    let pts: Vec<Point> = t.corners.iter().map(|&c| l.camera_map.picture_to_bed(c)).collect();
+                    let pts: Vec<Point> = t
+                        .corners
+                        .iter()
+                        .map(|&c| l.camera_map.picture_to_bed_oriented(c, l.bed_orientation))
+                        .collect();
                     let ok = pts.iter().all(|p| p.x.is_finite() && p.y.is_finite());
                     if !ok {
                         return Html::default();
@@ -2175,6 +2182,7 @@ pub fn studio_stage(p: &Props) -> Html {
                         {source}
                         viewport={vp}
                         {camera_map}
+                        {orientation}
                         {picture}
                         dimmer={editor.video_dimmer}
                         rectified={editor.rectified}
@@ -2526,6 +2534,42 @@ pub fn studio_stage(p: &Props) -> Html {
                             onclick={on_act(editor, || EditorAction::SetRectified(false))}
                             title="Raw sensor camera feed"
                         >{ "Raw" }</button>
+                        <button
+                            class={classes!("hud-btn", (orientation.rot_quarters != 0).then_some("on"))}
+                            disabled={orient_busy}
+                            onclick={{
+                                let send = p.send.clone();
+                                let next = orientation.rotate_cw();
+                                Callback::from(move |_| {
+                                    send.emit(ClientMsg::SetBedOrientation { orientation: next });
+                                })
+                            }}
+                            title="Rotate camera & laser bed 90° clockwise (no re-calibration needed)"
+                        >{ format!("↻ {}°", orientation.degrees()) }</button>
+                        <button
+                            class={classes!("hud-btn", orientation.flip_x.then_some("on"))}
+                            disabled={orient_busy}
+                            onclick={{
+                                let send = p.send.clone();
+                                let next = orientation.toggle_flip_x();
+                                Callback::from(move |_| {
+                                    send.emit(ClientMsg::SetBedOrientation { orientation: next });
+                                })
+                            }}
+                            title="Flip camera & laser bed horizontally (left ↔ right)"
+                        >{ "⇄" }</button>
+                        <button
+                            class={classes!("hud-btn", orientation.flip_y.then_some("on"))}
+                            disabled={orient_busy}
+                            onclick={{
+                                let send = p.send.clone();
+                                let next = orientation.toggle_flip_y();
+                                Callback::from(move |_| {
+                                    send.emit(ClientMsg::SetBedOrientation { orientation: next });
+                                })
+                            }}
+                            title="Flip camera & laser bed vertically (front ↔ back)"
+                        >{ "⇅" }</button>
                         <span class="sep" />
                         <button class={classes!("hud-btn", editor.show_grid.then_some("on"))}
                             onclick={on_act(editor, || EditorAction::ToggleGrid)}>{ "Grid" }</button>

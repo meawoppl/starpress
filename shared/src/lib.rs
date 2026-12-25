@@ -356,6 +356,9 @@ pub struct Live {
     pub calibration: Calibration,
     /// Exact radial-distortion camera model for pixel-accurate browser projection/rectification.
     pub camera_map: CameraMap,
+    /// Operator viewpoint orientation (rotation + H/V flip) shared by camera preview and laser output.
+    #[serde(default)]
+    pub bed_orientation: BedOrientation,
     /// Picture size the pixel coordinates refer to.
     pub picture: (u32, u32),
     pub tags: Vec<TagSeen>,
@@ -478,6 +481,10 @@ pub enum ClientMsg {
         polygon: Vec<Point>,
         #[serde(default)]
         polygons: Vec<Vec<Point>>,
+    },
+    /// Rotate or flip the Studio bed & live camera view together (always disarms, no re-calibration).
+    SetBedOrientation {
+        orientation: BedOrientation,
     },
     /// Clear simulated laser marks on the virtual workbench (`--simulate` only).
     ClearBenchMarks,
@@ -704,6 +711,11 @@ mod tests {
                     rms_px: 0.25,
                     inliers: 80,
                 },
+                bed_orientation: BedOrientation {
+                    rot_quarters: 1,
+                    flip_x: true,
+                    flip_y: false,
+                },
                 picture: (2028, 1520),
                 tags: vec![TagSeen {
                     id: 3,
@@ -824,6 +836,13 @@ mod tests {
                 vec![Point::new(-10.0, -10.0), Point::new(-5.0, -5.0)],
                 vec![Point::new(5.0, 5.0), Point::new(10.0, 10.0)],
             ]),
+            ClientMsg::SetBedOrientation {
+                orientation: BedOrientation {
+                    rot_quarters: 3,
+                    flip_x: false,
+                    flip_y: true,
+                },
+            },
             ClientMsg::ClearBenchMarks,
         ] {
             let json = serde_json::to_string(&msg).unwrap();

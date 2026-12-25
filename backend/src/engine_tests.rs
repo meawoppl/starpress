@@ -89,6 +89,15 @@ struct Play {
 
 /// Finished straight away with a toolpath: this many sides of a square, around the middle.
 fn toolpath(doc: &Document, sides: usize, valid: bool) -> Arc<Compiled> {
+    toolpath_oriented(doc, shared::BedOrientation::default(), sides, valid)
+}
+
+fn toolpath_oriented(
+    doc: &Document,
+    orientation: shared::BedOrientation,
+    sides: usize,
+    valid: bool,
+) -> Arc<Compiled> {
     let corners = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (-5.0, 5.0)];
     let polyline = |_| {
         let corners = corners.map(|(x, y)| Point::new(x, y)).to_vec();
@@ -117,7 +126,7 @@ fn toolpath(doc: &Document, sides: usize, valid: bool) -> Arc<Compiled> {
             ..ToolpathPreview::default()
         },
     };
-    Arc::new(crate::studio::ready(doc, job))
+    Arc::new(crate::studio::ready(doc, orientation, job))
 }
 
 impl Play {
@@ -152,7 +161,9 @@ impl Play {
     }
 
     fn compile(&mut self) {
-        let compiled = toolpath(&self.engine.doc(), 40, true);
+        let doc = self.engine.doc();
+        let orient = self.engine.orientation();
+        let compiled = toolpath_oriented(&doc, orient, 40, true);
         self.engine.compiled(compiled);
     }
 
@@ -1190,4 +1201,39 @@ fn commanded_z_move_unlocks_and_relocks_axis_guard() {
     p.axis += 1;
     p.status();
     p.stopped_by("head");
+}
+
+#[test]
+fn bed_orientation_disarms_invalidates_and_rotates_framing() {
+    let mut p = Play::studio();
+    assert!(p.armed());
+    assert!(p.engine.uncompiled().is_none());
+
+    let rot90 = shared::BedOrientation::default().rotate_cw();
+    p.engine
+        .handle(ClientMsg::SetBedOrientation { orientation: rot90 }, p.now);
+    assert!(!p.armed());
+    assert_eq!(p.engine.orientation(), rot90);
+    assert_eq!(p.engine.live(p.now).bed_orientation, rot90);
+    // Changing orientation invalidates compiled output until recompiled for the new orientation.
+    let (_, needed_orient) = p.engine.uncompiled().unwrap();
+    assert_eq!(needed_orient, rot90);
+    // Stale compilation under old orientation is ignored.
+    let stale = toolpath(&p.engine.doc(), 40, true);
+    p.engine.compiled(stale);
+    assert!(p.engine.uncompiled().is_some());
+    // Compiling for the new orientation succeeds.
+    p.compile();
+    assert!(p.engine.uncompiled().is_none());
+
+    // Red-pointer framing maps bed coordinates through the active orientation.
+    p.engine.handle(
+        ClientMsg::frame_polygons(vec![vec![Point::new(10.0, 0.0), Point::new(0.0, 5.0)]]),
+        p.now,
+    );
+    let Task::Point(polys) = p.engine.task(p.now) else {
+        panic!("expected Task::Point");
+    };
+    assert_eq!(polys[0][0], rot90.bed_to_galvo(Point::new(10.0, 0.0)));
+    assert_eq!(polys[0][1], rot90.bed_to_galvo(Point::new(0.0, 5.0)));
 }

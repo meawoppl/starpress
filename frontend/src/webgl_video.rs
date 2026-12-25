@@ -7,7 +7,7 @@
 
 use crate::viewport::Viewport;
 use gloo_timers::callback::Interval;
-use shared::CameraMap;
+use shared::{BedOrientation, CameraMap};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use web_sys::{
@@ -34,6 +34,7 @@ uniform vec2 u_view;      // viewport width, height in CSS px
 uniform vec2 u_centre;    // viewport centre in bed mm
 uniform float u_px_per_mm;
 uniform vec2 u_pic;       // raw picture dimensions (2028, 1520)
+uniform vec4 u_b2g;       // 2x2 row-major matrix: screen bed mm -> galvo mm
 uniform vec4 u_h0;        // h[0..4]
 uniform vec4 u_h1;        // h[4..8]
 uniform float u_k;        // radial distortion k
@@ -45,13 +46,13 @@ void main() {
     float sx = v_uv.x * u_view.x;
     float sy = (1.0 - v_uv.y) * u_view.y;
 
-    // Screen px -> upright bed mm (+x right, +y down)
+    // Screen px -> upright screen bed mm (+x right, +y down)
     float bed_x = u_centre.x + (sx - 0.5 * u_view.x) / u_px_per_mm;
     float bed_y = u_centre.y + (sy - 0.5 * u_view.y) / u_px_per_mm;
 
-    // Upright bed mm -> galvo mm: galvo = (-bed.y, -bed.x)
-    float gx = -bed_y / 50.0;
-    float gy = -bed_x / 50.0;
+    // Screen bed mm -> physical galvo mm (incorporates operator rotation & H/V flip)
+    float gx = (u_b2g.x * bed_x + u_b2g.y * bed_y) / 50.0;
+    float gy = (u_b2g.z * bed_x + u_b2g.w * bed_y) / 50.0;
 
     // Projective H (normalized galvo -> ideal normalized picture)
     float z = 1.0 + u_h1.z * gx + u_h1.w * gy;
@@ -92,6 +93,7 @@ struct GlState {
     u_centre: Option<WebGlUniformLocation>,
     u_px_per_mm: Option<WebGlUniformLocation>,
     u_pic: Option<WebGlUniformLocation>,
+    u_b2g: Option<WebGlUniformLocation>,
     u_h0: Option<WebGlUniformLocation>,
     u_h1: Option<WebGlUniformLocation>,
     u_k: Option<WebGlUniformLocation>,
@@ -164,6 +166,7 @@ fn init_gl(canvas: &HtmlCanvasElement) -> Option<GlState> {
         u_centre: u("u_centre"),
         u_px_per_mm: u("u_px_per_mm"),
         u_pic: u("u_pic"),
+        u_b2g: u("u_b2g"),
         u_h0: u("u_h0"),
         u_h1: u("u_h1"),
         u_k: u("u_k"),
@@ -179,6 +182,7 @@ fn init_gl(canvas: &HtmlCanvasElement) -> Option<GlState> {
 struct DrawParams {
     viewport: Viewport,
     camera_map: CameraMap,
+    orientation: BedOrientation,
     picture: (u32, u32),
     dimmer: f32,
 }
@@ -232,6 +236,8 @@ fn draw_frame(
         p.picture.0 as f32,
         p.picture.1 as f32,
     );
+    let b2g = p.orientation.bed_to_galvo_matrix();
+    gl.uniform4f(gl_state.u_b2g.as_ref(), b2g[0], b2g[1], b2g[2], b2g[3]);
     let m = p.camera_map.h;
     gl.uniform4f(
         gl_state.u_h0.as_ref(),
@@ -258,6 +264,7 @@ pub struct Props {
     pub source: String,
     pub viewport: Viewport,
     pub camera_map: CameraMap,
+    pub orientation: BedOrientation,
     pub picture: (u32, u32),
     pub dimmer: f32,
     pub rectified: bool,
@@ -272,17 +279,19 @@ pub fn webgl_video(p: &Props) -> Html {
     let params_ref = use_mut_ref(|| DrawParams {
         viewport: p.viewport,
         camera_map: p.camera_map,
+        orientation: p.orientation,
         picture: p.picture,
         dimmer: p.dimmer,
     });
     *params_ref.borrow_mut() = DrawParams {
         viewport: p.viewport,
         camera_map: p.camera_map,
+        orientation: p.orientation,
         picture: p.picture,
         dimmer: p.dimmer,
     };
 
-    // Immediate redraw whenever viewport/camera_map/dimmer updates (60fps smooth pan/zoom).
+    // Immediate redraw whenever viewport/camera_map/orientation/dimmer updates (60fps smooth pan/zoom).
     {
         let (canvas_ref, img_ref, gl_ref, params_ref) = (
             canvas_ref.clone(),
@@ -293,11 +302,12 @@ pub fn webgl_video(p: &Props) -> Html {
         let draw_key = (
             p.viewport,
             p.camera_map,
+            p.orientation,
             p.picture,
             p.dimmer.to_bits(),
             p.rectified,
         );
-        use_effect_with(draw_key, move |(_, _, _, _, rectified)| {
+        use_effect_with(draw_key, move |(_, _, _, _, _, rectified)| {
             if *rectified {
                 if let (Some(canvas), Some(img), Some(state)) = (
                     canvas_ref.cast::<HtmlCanvasElement>(),
@@ -353,7 +363,17 @@ pub fn webgl_video(p: &Props) -> Html {
 
     let show_raw = !p.rectified || *gl_failed;
     let img_style = if show_raw {
-        format!("opacity:{:.2}", p.dimmer)
+        if p.orientation.is_identity() {
+            format!("opacity:{:.2}", p.dimmer)
+        } else {
+            let sx = if p.orientation.flip_x { -1 } else { 1 };
+            let sy = if p.orientation.flip_y { -1 } else { 1 };
+            let deg = p.orientation.degrees();
+            format!(
+                "opacity:{:.2};transform:scale({sx},{sy}) rotate({deg}deg)",
+                p.dimmer
+            )
+        }
     } else {
         "position:absolute;width:1px;height:1px;opacity:0;pointer-events:none".into()
     };

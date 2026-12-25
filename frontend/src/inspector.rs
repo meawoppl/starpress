@@ -4,8 +4,8 @@ use crate::editor::{on_act, resolved_or_default, AlignKind, EditorAction, Editor
 use crate::fields::{ColorField, NumberField, TextAreaField, TextField};
 use crate::link::State;
 use shared::{
-    ClientMsg, ColorRule, ContourParams, CutParams, DitherMode, FillParams, LaserOp,
-    MaterialPreset, ObjectKind, OpBinding, OpKind, PenValidation, Phase, PrimitiveShape,
+    BedOrientation, ClientMsg, ColorRule, ContourParams, CutParams, DitherMode, FillParams,
+    LaserOp, MaterialPreset, ObjectKind, OpBinding, OpKind, PenValidation, Phase, PrimitiveShape,
     RasterParams, Rgba, ThermalRisk,
 };
 use wasm_bindgen::JsCast;
@@ -997,6 +997,15 @@ pub fn inspector_panel(p: &Props) -> Html {
             </section>
         }
     } else {
+        let orientation = live.map_or(BedOrientation::default(), |l| l.bed_orientation);
+        let orient_busy =
+            live.is_some_and(|l| matches!(l.phase, Phase::Marking { .. } | Phase::Checking));
+        let send_orient = |next: BedOrientation| {
+            let send = p.send.clone();
+            Callback::from(move |_| {
+                send.emit(ClientMsg::SetBedOrientation { orientation: next });
+            })
+        };
         html! {
             <section key="workspace" class="dock-card">
                 <div class="dock-head"><h3>{ "Workspace" }</h3></div>
@@ -1007,6 +1016,46 @@ pub fn inspector_panel(p: &Props) -> Html {
                         move |val: String| editor.dispatch(EditorAction::SetDocName(val))
                     })} />
                 </label>
+                <div class="dock-head">
+                    <h3>{ "Camera & Bed View" }</h3>
+                    <span class="hint">{ format!("{}°{}{}", orientation.degrees(), if orientation.flip_x { " · Flip H" } else { "" }, if orientation.flip_y { " · Flip V" } else { "" }) }</span>
+                </div>
+                <div class="seg-tabs quad" role="radiogroup" aria-label="Bed rotation">
+                    { for [0_u8, 1, 2, 3].into_iter().map(|q| {
+                        let deg = u16::from(q) * 90;
+                        let active = (orientation.rot_quarters & 3) == q;
+                        html! {
+                            <button
+                                class={classes!(active.then_some("active"))}
+                                disabled={orient_busy}
+                                onclick={send_orient(orientation.with_quarters(q))}
+                                title={format!("Rotate camera & bed {deg}° clockwise")}
+                            >{ format!("{deg}°") }</button>
+                        }
+                    }) }
+                </div>
+                <div class="seg-tabs small">
+                    <button
+                        class={classes!(orientation.flip_x.then_some("active"))}
+                        disabled={orient_busy}
+                        onclick={send_orient(orientation.toggle_flip_x())}
+                        title="Mirror camera & laser horizontally (left ↔ right)"
+                    >{ "⇄ Flip H" }</button>
+                    <button
+                        class={classes!(orientation.flip_y.then_some("active"))}
+                        disabled={orient_busy}
+                        onclick={send_orient(orientation.toggle_flip_y())}
+                        title="Mirror camera & laser vertically (front ↔ back)"
+                    >{ "⇅ Flip V" }</button>
+                    <button
+                        disabled={orient_busy || orientation.is_identity()}
+                        onclick={send_orient(BedOrientation::default())}
+                        title="Reset camera & bed orientation to 0° unflipped"
+                    >{ "Reset" }</button>
+                </div>
+                <p class="hint">
+                    { "Rotates or flips live camera & laser output together — calibration stays intact." }
+                </p>
                 <p class="hint">
                     { "Click any object on the live video or a Color Rule on the left to inspect its transform, material preset, and laser settings." }
                 </p>

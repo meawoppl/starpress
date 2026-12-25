@@ -12,7 +12,7 @@ use laser::records::{
 };
 use serde::{Deserialize, Serialize};
 use shared::{
-    bed_in_field, bed_to_galvo, Document, Level, ObjId, ObjectKind, Point, StudioDiagnostic,
+    bed_in_field, BedOrientation, Document, Level, ObjId, ObjectKind, Point, StudioDiagnostic,
     ToolpathPreview, WorkspaceMode,
 };
 use std::cell::Cell;
@@ -36,6 +36,8 @@ const MOST_LINES: usize = 1_000_000;
 pub struct Workspace<D> {
     pub mode: WorkspaceMode,
     pub doc: D,
+    #[serde(default)]
+    pub orientation: BedOrientation,
 }
 
 /// One sequential step in a compiled Studio run.
@@ -53,6 +55,7 @@ pub enum StudioStep {
 #[derive(Debug, PartialEq)]
 pub struct Compiled {
     pub version: u64,
+    pub orientation: BedOrientation,
     pub doc_name: String,
     /// How much there is of each, for the history. Repetitions do not count.
     pub passes: usize,
@@ -235,10 +238,10 @@ impl PlannedGroup {
 }
 
 /// The passes in laser millimetres. Checks again that everything is within the field.
-fn groups(job: &CompiledJob) -> Result<Vec<PlannedGroup>, String> {
+fn groups(job: &CompiledJob, orientation: BedOrientation) -> Result<Vec<PlannedGroup>, String> {
     let place = |p: Point| {
         if bed_in_field(p) {
-            Ok(bed_to_galvo(p))
+            Ok(orientation.bed_to_galvo(p))
         } else {
             Err("Part of the work is outside the laser field.".to_owned())
         }
@@ -286,8 +289,8 @@ fn z_move_seconds(pulses: i32) -> f64 {
 
 /// Everything the laser needs, worked out ahead of time, so that nothing is left to compute
 /// between the pedal and the first line.
-pub fn ready(doc: &Document, job: CompiledJob) -> Compiled {
-    let built = groups(&job).and_then(|planned| {
+pub fn ready(doc: &Document, orientation: BedOrientation, job: CompiledJob) -> Compiled {
+    let built = groups(&job, orientation).and_then(|planned| {
         let lines = |p: &PlannedGroup| {
             p.group.lines().count() * usize::from(p.group.pen.passes) * usize::from(p.z_layers())
         };
@@ -389,6 +392,7 @@ pub fn ready(doc: &Document, job: CompiledJob) -> Compiled {
     let strokes = || groups.iter().flat_map(StudioGroup::lines);
     Compiled {
         version: doc.version,
+        orientation,
         doc_name: doc.name.clone(),
         passes: groups.len(),
         strokes: groups.iter().map(|g| g.strokes.len()).sum(),
@@ -405,8 +409,8 @@ pub fn ready(doc: &Document, job: CompiledJob) -> Compiled {
     }
 }
 
-fn compile(doc: &Document, assets: &Loaded) -> Compiled {
-    contained(|| ready(doc, compile_document(doc, assets))).unwrap_or_else(|message| {
+fn compile(doc: &Document, orientation: BedOrientation, assets: &Loaded) -> Compiled {
+    contained(|| ready(doc, orientation, compile_document(doc, assets))).unwrap_or_else(|message| {
         let preview = ToolpathPreview {
             diagnostics: vec![StudioDiagnostic {
                 level: Level::Danger,
@@ -420,7 +424,7 @@ fn compile(doc: &Document, assets: &Loaded) -> Compiled {
             passes: Vec::new(),
             preview,
         };
-        ready(doc, nothing)
+        ready(doc, orientation, nothing)
     })
 }
 
@@ -429,28 +433,32 @@ pub fn keep_compiled(engine: &Mutex<Engine>, assets: &Assets) {
     let mut loaded = Loaded::default();
     loop {
         let changed = lock(engine).uncompiled();
-        if let Some(doc) = changed {
+        if let Some((doc, orientation)) = changed {
             loaded.follow(&doc, assets);
-            let compiled = Arc::new(compile(&doc, &loaded));
+            let compiled = Arc::new(compile(&doc, orientation, &loaded));
             lock(engine).compiled(compiled);
         }
         std::thread::sleep(LOOK_EVERY);
     }
 }
 
-/// Writes the document and the mode to disk whenever they change, and finished runs to the
-/// history.
+/// Writes the document, mode, and bed orientation to disk whenever they change, and finished runs
+/// to the history.
 pub fn keep_saved(engine: &Mutex<Engine>, data: &std::path::Path) {
     let history = History::within(data);
     let current = || {
         let e = lock(engine);
-        (e.workspace(), e.doc())
+        (e.workspace(), e.doc(), e.orientation())
     };
     let mut saved = current();
     loop {
-        let (mode, doc) = current();
-        if mode != saved.0 || !Arc::ptr_eq(&doc, &saved.1) {
-            let workspace = Workspace { mode, doc: &*doc };
+        let (mode, doc, orientation) = current();
+        if mode != saved.0 || !Arc::ptr_eq(&doc, &saved.1) || orientation != saved.2 {
+            let workspace = Workspace {
+                mode,
+                doc: &*doc,
+                orientation,
+            };
             let written = serde_json::to_vec(&workspace)
                 .map_err(std::io::Error::from)
                 .and_then(|text| files::replace(data, WORKSPACE, &text));
@@ -458,7 +466,7 @@ pub fn keep_saved(engine: &Mutex<Engine>, data: &std::path::Path) {
                 let problem = format!("The workspace could not be saved: {e}");
                 lock(engine).notify(Level::Danger, problem);
             }
-            saved = (mode, doc);
+            saved = (mode, doc, orientation);
         }
         let runs = lock(engine).take_runs();
         for run in runs {
@@ -573,6 +581,7 @@ mod tests {
         let triangle = |x: f64| [(x, 5.0), (12.0, 5.0), (12.0, 9.0)].map(|(x, y)| Point::new(x, y));
         let good = ready(
             &doc,
+            BedOrientation::default(),
             job(LaserPen::cf_white(), triangle(2.0).to_vec(), true),
         );
         assert_eq!(good.refusal(), None);
@@ -587,6 +596,16 @@ mod tests {
         assert!((from.x - (0.5 - 2.0 / 69.0)).abs() < 1e-9);
         assert!((from.y - (0.5 - 5.0 / 69.0)).abs() < 1e-9);
 
+        // Rotating 90° CW maps screen point (2, 5) to base bed (5, -2) -> galvo (+2, -5).
+        let rot90 = BedOrientation::default().rotate_cw();
+        let turned = ready(
+            &doc,
+            rot90,
+            job(LaserPen::cf_white(), triangle(2.0).to_vec(), true),
+        );
+        assert_eq!(turned.orientation, rot90);
+        assert!(turned.outline.contains(&Point::new(2.0, -5.0)));
+
         let mut late = LaserPen::cf_white();
         late.laser_on_delay_us = 5;
         for (pen, x, valid) in [
@@ -596,14 +615,22 @@ mod tests {
             (LaserPen::simple(9000.0, 25.0, 20.0), 2.0, true),
             (late, 2.0, true),
         ] {
-            let bad = ready(&doc, job(pen, triangle(x).to_vec(), valid));
+            let bad = ready(
+                &doc,
+                BedOrientation::default(),
+                job(pen, triangle(x).to_vec(), valid),
+            );
             assert!(
                 bad.refusal().is_some() && bad.lists.is_empty() && bad.steps.is_empty(),
                 "{pen:?}"
             );
             assert!(!bad.preview.valid_to_arm);
         }
-        let nothing = ready(&doc, job(LaserPen::cf_white(), Vec::new(), true));
+        let nothing = ready(
+            &doc,
+            BedOrientation::default(),
+            job(LaserPen::cf_white(), Vec::new(), true),
+        );
         assert_eq!(nothing.refusal().unwrap(), "There is nothing to mark.");
     }
 
@@ -616,7 +643,7 @@ mod tests {
         let mut cj = job(LaserPen::cf_white(), square, true);
         cj.passes[0].z_step_mm = 0.25;
         cj.passes[0].z_steps = 3;
-        let compiled = ready(&doc, cj);
+        let compiled = ready(&doc, BedOrientation::default(), cj);
         assert_eq!(compiled.refusal(), None);
         // Mark(layer 0), MoveZ(-200), Mark(layer 1), MoveZ(-200), Mark(layer 2), ReturnZSurface
         assert_eq!(compiled.steps.len(), 6);

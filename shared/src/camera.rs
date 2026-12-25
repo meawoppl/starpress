@@ -35,6 +35,122 @@ impl Default for CameraMap {
     }
 }
 
+/// Operator viewpoint orientation for the camera preview and Studio bed (all 8 symmetries of the square).
+///
+/// Forward (`base_bed -> screen_bed`):
+/// 1. Rotate clockwise by `rot_quarters * 90°` around `(0, 0)` in screen space (`+x` right, `+y` down).
+/// 2. Mirror horizontally (`flip_x`) and/or vertically (`flip_y`).
+///
+/// Both the GPU camera rectifier and the backend laser/framing compilers map through
+/// [`Self::bed_to_galvo`], so changing orientation rotates/flips the live video and laser output
+/// together while leaving the physical camera calibration untouched.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BedOrientation {
+    /// Clockwise 90° quarter-turns (`0`, `1`, `2`, `3` → `0°`, `90°`, `180°`, `270°`).
+    #[serde(default)]
+    pub rot_quarters: u8,
+    /// Mirror left ↔ right on screen.
+    #[serde(default)]
+    pub flip_x: bool,
+    /// Mirror top ↔ bottom on screen.
+    #[serde(default)]
+    pub flip_y: bool,
+}
+
+impl BedOrientation {
+    pub const fn normalized(self) -> Self {
+        Self {
+            rot_quarters: self.rot_quarters & 3,
+            flip_x: self.flip_x,
+            flip_y: self.flip_y,
+        }
+    }
+
+    pub const fn degrees(self) -> u16 {
+        ((self.rot_quarters & 3) as u16) * 90
+    }
+
+    pub const fn is_identity(self) -> bool {
+        let n = self.normalized();
+        (n.rot_quarters == 0 && !n.flip_x && !n.flip_y)
+            || (n.rot_quarters == 2 && n.flip_x && n.flip_y)
+    }
+
+    pub const fn rotate_cw(self) -> Self {
+        Self {
+            rot_quarters: self.rot_quarters.wrapping_add(1) & 3,
+            ..self
+        }
+    }
+
+    pub const fn with_quarters(self, q: u8) -> Self {
+        Self {
+            rot_quarters: q & 3,
+            ..self
+        }
+    }
+
+    pub const fn toggle_flip_x(self) -> Self {
+        Self {
+            flip_x: !self.flip_x,
+            ..self.normalized()
+        }
+    }
+
+    pub const fn toggle_flip_y(self) -> Self {
+        Self {
+            flip_y: !self.flip_y,
+            ..self.normalized()
+        }
+    }
+
+    /// Maps raw sensor-aligned bed millimetres to screen-upright bed millimetres.
+    pub const fn from_base_bed(self, base: Point) -> Point {
+        let r = match self.rot_quarters & 3 {
+            0 => base,
+            1 => Point::new(-base.y, base.x),
+            2 => Point::new(-base.x, -base.y),
+            _ => Point::new(base.y, -base.x),
+        };
+        Point::new(
+            if self.flip_x { -r.x } else { r.x },
+            if self.flip_y { -r.y } else { r.y },
+        )
+    }
+
+    /// Inverse of [`Self::from_base_bed`]: maps screen-upright bed millimetres to raw sensor-aligned bed millimetres.
+    pub const fn to_base_bed(self, screen: Point) -> Point {
+        let u = Point::new(
+            if self.flip_x { -screen.x } else { screen.x },
+            if self.flip_y { -screen.y } else { screen.y },
+        );
+        match self.rot_quarters & 3 {
+            0 => u,
+            1 => Point::new(u.y, -u.x),
+            2 => Point::new(-u.x, -u.y),
+            _ => Point::new(-u.y, u.x),
+        }
+    }
+
+    /// Maps screen-upright bed millimetres to commanded galvo millimetres under this orientation.
+    pub const fn bed_to_galvo(self, bed: Point) -> Point {
+        bed_to_galvo(self.to_base_bed(bed))
+    }
+
+    /// Maps commanded galvo millimetres to screen-upright bed millimetres under this orientation.
+    pub const fn galvo_to_bed(self, galvo: Point) -> Point {
+        self.from_base_bed(galvo_to_bed(galvo))
+    }
+
+    /// Row-major 2×2 matrix `[m00, m01, m10, m11]` mapping screen bed mm to galvo mm:
+    /// `gx = m00 * bed.x + m01 * bed.y`, `gy = m10 * bed.x + m11 * bed.y`.
+    pub const fn bed_to_galvo_matrix(self) -> [f32; 4] {
+        let e0 = self.bed_to_galvo(Point::new(1.0, 0.0));
+        let e1 = self.bed_to_galvo(Point::new(0.0, 1.0));
+        [e0.x as f32, e1.x as f32, e0.y as f32, e1.y as f32]
+    }
+}
+
 /// Converts upright bed millimetres (`+x` right, `+y` down) to commanded galvo millimetres.
 pub const fn bed_to_galvo(bed: Point) -> Point {
     Point::new(-bed.y, -bed.x)
@@ -134,6 +250,16 @@ impl CameraMap {
     pub fn picture_to_bed(&self, picture: Point) -> Point {
         galvo_to_bed(self.to_galvo(picture))
     }
+
+    /// Maps screen-upright bed millimetres to full-frame picture pixels under `orient`.
+    pub fn bed_to_picture_oriented(&self, bed: Point, orient: BedOrientation) -> Point {
+        self.to_picture(orient.bed_to_galvo(bed))
+    }
+
+    /// Maps full-frame picture pixels to screen-upright bed millimetres under `orient`.
+    pub fn picture_to_bed_oriented(&self, picture: Point, orient: BedOrientation) -> Point {
+        orient.galvo_to_bed(self.to_galvo(picture))
+    }
 }
 
 #[cfg(test)]
@@ -146,6 +272,47 @@ mod tests {
         let g = bed_to_galvo(bed);
         assert_eq!(g, Point::new(7.25, -12.5));
         assert_eq!(galvo_to_bed(g), bed);
+    }
+
+    #[test]
+    fn bed_orientation_all_symmetries_round_trip_and_match_shader_matrix() {
+        let cam = CameraMap::default();
+        let sample = Point::new(14.25, -9.5);
+        for rot_quarters in 0..4u8 {
+            for flip_x in [false, true] {
+                for flip_y in [false, true] {
+                    let orient = BedOrientation {
+                        rot_quarters,
+                        flip_x,
+                        flip_y,
+                    };
+                    assert_eq!(orient.to_base_bed(orient.from_base_bed(sample)), sample);
+                    assert_eq!(orient.from_base_bed(orient.to_base_bed(sample)), sample);
+                    let g = orient.bed_to_galvo(sample);
+                    assert_eq!(orient.galvo_to_bed(g), sample);
+                    assert!(bed_in_field(orient.to_base_bed(sample)));
+
+                    let [m00, m01, m10, m11] = orient.bed_to_galvo_matrix();
+                    let gx = f64::from(m00) * sample.x + f64::from(m01) * sample.y;
+                    let gy = f64::from(m10) * sample.x + f64::from(m11) * sample.y;
+                    assert!((gx - g.x).abs() < 1e-6 && (gy - g.y).abs() < 1e-6);
+
+                    let px = cam.bed_to_picture_oriented(sample, orient);
+                    let back = cam.picture_to_bed_oriented(px, orient);
+                    assert!(sample.distance(back) < 1e-7);
+                }
+            }
+        }
+        // Verify 90° CW moves top of base bed (0, -10) to right of screen (+10, 0).
+        let cw90 = BedOrientation::default().rotate_cw();
+        assert_eq!(
+            cw90.from_base_bed(Point::new(0.0, -10.0)),
+            Point::new(10.0, 0.0)
+        );
+        assert_eq!(
+            cw90.bed_to_galvo(Point::new(10.0, 0.0)),
+            bed_to_galvo(Point::new(0.0, -10.0))
+        );
     }
 
     #[test]
