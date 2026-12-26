@@ -2,6 +2,8 @@
 
 Browser-based laser marking laid out directly over the live calibrated camera feed for the **ComMarker Omni X** (12 W, 355 nm UV galvo). It runs on the Raspberry Pi inside the machine, renders an amber-eyewear-safe UI (zero blue), and requires the physical **foot pedal** to fire.
 
+**Screenshots & Illustrated Tutorial:** <https://meawoppl.github.io/starpress/>
+
 There are two workspace modes:
 
 - **Studio** — a vector/raster layout editor overlaid on the live rectified camera feed. Import SVGs or images, draw shapes, text, and QR codes, configure laser operations per color/group/object, frame with the red pointer, and mark within the 69 × 69 mm field.

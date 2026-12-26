@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Starpress — Browser-Based UV Laser Studio &amp; Guided Shots</title>
+  <meta name="description" content="Browser-based laser marking laid out directly over the live calibrated camera feed for the ComMarker Omni X (12 W, 355 nm UV galvo). Rust + WebAssembly + WebGL." />
+  <link rel="stylesheet" href="site.css" />
+</head>
+<body>
+  <header class="site-nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">S</span>
+        <span>Starpress</span>
+        <span class="brand-tag">355 nm UV · Zero Blue</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#tutorial">Tutorial</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#shortcuts">Shortcuts</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#safety">Safety</a>
+        <a class="nav-cta" href="https://github.com/meawoppl/starpress" target="_blank" rel="noopener">GitHub &rarr;</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="wrap">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          ComMarker Omni X · 12 W 355 nm UV Galvo · Raspberry Pi 4
+        </div>
+        <h1>Laser marking laid out directly over the <span class="accent">live calibrated camera</span></h1>
+        <p class="hero-sub">
+          Starpress runs on the Raspberry Pi inside your Omni X, renders a zero-blue UI designed for amber 355 nm safety glasses, calibrates with the red alignment diode without firing UV, and requires the physical foot pedal to fire.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#tutorial">Walk Through the Tutorial</a>
+          <a class="btn btn-secondary" href="#quickstart">Run the Simulator</a>
+          <a class="btn btn-secondary" href="https://github.com/meawoppl/starpress" target="_blank" rel="noopener">View Source on GitHub</a>
+        </div>
+
+        <div class="pill-row">
+          <span class="pill"><strong>69 &times; 69 mm</strong> calibrated field</span>
+          <span class="pill"><strong>0 UV fired</strong> red-pointer calibration</span>
+          <span class="pill"><strong>Z-stepped</strong> multi-pass cutting</span>
+          <span class="pill"><strong>AprilTag</strong> oversized multi-shot mode</span>
+          <span class="pill"><strong>Rust + WASM</strong> single binary</span>
+        </div>
+
+        <figure class="shot-frame hero-shot" data-lightbox data-caption="Starpress Studio mode: calibrated live rectified camera feed (0.11 px RMS), vector nameplate &amp; QR code layout, Color Rules, Workspace orientation controls, and Arm Foot Pedal preflight.">
+          <div class="shot-bar">
+            <div class="shot-dots"><span></span><span></span><span></span></div>
+            <span>Studio Mode · Live Rectified Camera + Vector Toolpaths</span>
+            <span>1440 &times; 900</span>
+          </div>
+          <img src="screenshots/studio-hero.png" alt="Starpress Studio workspace showing live calibrated rectified camera feed, nameplate vector layout with QR code, layers dock, color rules, and laser preflight panel." />
+          <span class="zoom-hint">Click to zoom</span>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section class="band" id="features">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="section-kicker">Why Starpress</div>
+          <h2>Built for real bench ergonomics, not generic CAD</h2>
+          <p>Every part of the workflow — from zero-mark alignment to coupled camera rotation and hardware-interlocked firing — is tailored to the Omni X UV galvo.</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="card">
+            <span class="card-badge green">Zero UV</span>
+            <h3>Red-Pointer Camera Calibration</h3>
+            <p>Slews the 650 nm red alignment diode across a 25-point grid and detects the dot directly in the camera feed — 0.1 px RMS calibration without burning scrap material.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-badge">Figma-on-Video</span>
+            <h3>Studio Vector &amp; Raster Editor</h3>
+            <p>Drop SVGs, PNGs, or JPEGs directly onto the GPU-rectified live video feed, or create parametric shapes, Hack-font vector text, and scannable QR codes with rigid grouping.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-badge">Orientation</span>
+            <h3>Coupled Camera &amp; Bed Rotation</h3>
+            <p>Rotate the bed view <code>0&deg; / 90&deg; / 180&deg; / 270&deg;</code> and flip H/V so the web canvas matches how you actually face the machine — video, framing, and laser output rotate together without recalibrating.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-badge red">Deep Cuts</span>
+            <h3>Multi-Pass Fill &amp; Z-Stepped Cutting</h3>
+            <p>Assign operations by color rule or per-object override: hatched Fill, Contour, Raster dithering, or Cut with kerf compensation, holding tabs, cooldowns, and automatic downward Z-stepping that returns to the work surface.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-badge">Verification</span>
+            <h3>Two-Mode Framing &amp; Cut Simulation</h3>
+            <p>Trace the red alignment diode around One Box or Each Item before firing, or click <code>&blacktriangleright; Sim</code> to scrub through exact compiled passes and rapid jumps live over the video.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-badge green">Oversized Parts</span>
+            <h3>AprilTag Guided Shots</h3>
+            <p>Mark panels larger than the 69 &times; 69 mm field across multiple shots. Stick <code>tag36h11</code> tags around the part and follow on-screen arrows so every logo and label lands whole in one shot.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step-by-step Tutorial -->
+    <section class="band" id="tutorial">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="section-kicker">Illustrated Walkthrough</div>
+          <h2>From blank bed to marked part in six steps</h2>
+          <p>Click any screenshot to inspect full-resolution UI details. Every screenshot below was captured directly from Starpress running its built-in hardware &amp; camera simulator.</p>
+        </div>
+
+        <div class="tutorial-list">
+          <!-- Step 1 -->
+          <article class="step-row">
+            <div class="step-copy">
+              <span class="step-num">Step 1 · Calibrate &amp; Lay Out</span>
+              <h3>Zero-mark calibration &amp; direct placement on live video</h3>
+              <p>Place your workpiece under the head at working focus height and click <strong>Calibrate (Red Dot)</strong>. Starpress slews the visible red diode across the bed, measures sub-pixel error (typically &lt; 0.2 px), and switches the stage to GPU-rectified millimetre coordinates.</p>
+              <ul class="step-points">
+                <li><strong>Import or draw:</strong> Drag SVG/PNG/JPEG files onto the stage, or press <kbd>R</kbd> <kbd>O</kbd> <kbd>L</kbd> <kbd>T</kbd> <kbd>Q</kbd> for primitives, Hack vector text, and QR codes.</li>
+                <li><strong>Layers &amp; Color Rules:</strong> Hover any layer to highlight it on the bed; press <kbd>Ctrl+G</kbd> for rigid groups and map swatches to Fill, Contour, Cut, Raster, or Ref.</li>
+                <li><strong>Head Z &amp; Build Badge:</strong> The top bar tracks live <code>HEAD Z</code> counts, camera FPS, door/pedal interlocks, and the exact deployed version &amp; git hash.</li>
+              </ul>
+            </div>
+            <div class="step-media">
+              <figure class="shot-frame" data-lightbox data-caption="Step 1: Calibrated Studio workspace with live rectified video, 9-layer nameplate design, Color Rules &amp; Order dock, and Arm Foot Pedal ready.">
+                <img src="screenshots/studio-hero.png" alt="Step 1 Studio layout over calibrated live camera feed" loading="lazy" />
+                <span class="zoom-hint">Zoom</span>
+              </figure>
+              <div class="step-caption">Studio workspace calibrated via red pointer (0.11 px RMS) and ready to arm.</div>
+            </div>
+          </article>
+
+          <!-- Step 2 -->
+          <article class="step-row reverse">
+            <div class="step-copy">
+              <span class="step-num">Step 2 · Match Your Bench</span>
+              <h3>Rotate &amp; flip the camera + bed together</h3>
+              <p>Galvo cameras are often rotated or mirrored relative to how you stand in front of the enclosure. Use <strong>Camera &amp; Bed View</strong> in the Workspace inspector — or the quick rotate/flip buttons in the bottom canvas HUD — to match physical left/right and front/back.</p>
+              <ul class="step-points">
+                <li><strong>All 8 square symmetries:</strong> Pick <code>0&deg;</code>, <code>90&deg;</code>, <code>180&deg;</code>, or <code>270&deg;</code> plus <code>Flip H</code> / <code>Flip V</code>.</li>
+                <li><strong>Calibration stays intact:</strong> Both the WebGL camera rectifier and the backend galvo compiler apply the same orientation transform — no need to re-calibrate.</li>
+                <li><strong>Persisted automatically:</strong> Saved right in <code>workspace.json</code> alongside your document.</li>
+              </ul>
+            </div>
+            <div class="step-media">
+              <figure class="shot-frame" data-lightbox data-caption="Step 2: Coupled Camera &amp; Bed View set to 90° + Flip H — both the Workspace inspector and bottom HUD reflect the active viewpoint.">
+                <img src="screenshots/studio-orientation.png" alt="Camera and Bed View orientation set to 90 degrees and Flip H" loading="lazy" />
+                <span class="zoom-hint">Zoom</span>
+              </figure>
+              <div class="step-caption">90&deg; + Flip H active in Workspace Inspector and bottom viewport HUD.</div>
+            </div>
+          </article>
+
+          <!-- Step 3 -->
+          <article class="step-row">
+            <div class="step-copy">
+              <span class="step-num">Step 3 · Tune Operations</span>
+              <h3>Multi-pass Fill &amp; Z-stepped Cut parameters</h3>
+              <p>Click any Color Rule (such as <strong>Red &middot; Cut</strong>) or individual object to edit its laser pen, passes, and geometry parameters. Untested speeds, multi-pass rules, and high-heat cuts are clearly flagged in amber or red before you can arm.</p>
+              <ul class="step-points">
+                <li><strong>Z-Stepping for deeper cuts:</strong> Set <code>Z Cuts (N)</code> and <code>Z Step &darr; mm</code> (e.g., 4 cuts &times; &minus;0.25 mm = &minus;0.75 mm total). Between depth layers, Starpress performs an isolated dark Z-column move and automatically returns to the starting work surface when done.</li>
+                <li><strong>Kerf, Tabs &amp; Cooldown:</strong> Compensate cut kerf, leave holding tabs so small cutouts stay put, and pause between passes to manage heat.</li>
+                <li><strong>Accurate Pass Accounting:</strong> Preflight displays total scheduled passes across multi-pass Fills and Z-stepped Cuts.</li>
+              </ul>
+            </div>
+            <div class="step-media">
+              <figure class="shot-frame" data-lightbox data-caption="Step 3: Red · Cut color rule inspector configured for 4 Z-stepped cuts at −0.25 mm/step with kerf offset, 2 holding tabs, and 250 ms cooldown.">
+                <img src="screenshots/studio-cut-zstep.png" alt="Red Cut color rule inspector showing Z-Stepping, kerf, tabs, and cooldown" loading="lazy" />
+                <span class="zoom-hint">Zoom</span>
+              </figure>
+              <div class="step-caption">Cut inspector with Z-stepping (4 cuts &times; 0.25 mm), kerf, tabs, and cooldown.</div>
+            </div>
+          </article>
+
+          <!-- Step 4 -->
+          <article class="step-row reverse">
+            <div class="step-copy">
+              <span class="step-num">Step 4 · Dial In New Materials</span>
+              <h3>Generate a UV Material Test Matrix on scrap</h3>
+              <p>Unsure what speed, frequency, Q-pulse width, or pass count gives the cleanest contrast on a new plastic, anodized aluminum, or thin sheet? Click <strong>Grid</strong> in the top toolbar to generate a labeled parametric test matrix.</p>
+              <ul class="step-points">
+                <li><strong>One-click starter presets:</strong> CF-Nylon (<code>Speed &times; Q</code>), Metal (<code>Speed &times; kHz</code>), and Cut (<code>Speed &times; Passes</code>).</li>
+                <li><strong>Custom X / Y axes:</strong> Sweep Speed, Frequency, Q-Pulse, Passes, or Hatch Pitch with automatic vector axis labels and values.</li>
+                <li><strong>Live field check:</strong> Confirms the matrix footprint fits inside the 69 &times; 69 mm laser field before placing swatches on the bed.</li>
+              </ul>
+            </div>
+            <div class="step-media">
+              <figure class="shot-frame" data-lightbox data-caption="Step 4: UV Material Test Grid modal showing starter presets, X/Y axis sweeps, and live 48.0 × 39.0 mm footprint check.">
+                <img src="screenshots/studio-test-grid.png" alt="UV Material Test Grid modal with Speed vs Q-Pulse axes and footprint preview" loading="lazy" />
+                <span class="zoom-hint">Zoom</span>
+              </figure>
+              <div class="step-caption">Parametric Test Grid generator with live footprint validation.</div>
+            </div>
+          </article>
+
+          <!-- Step 5 -->
+          <article class="step-row">
+            <div class="step-copy">
+              <span class="step-num">Step 5 · Simulate, Frame &amp; Fire</span>
+              <h3>Preview cut order, frame with red pointer, then press the pedal</h3>
+              <p>Before arming the UV laser, click <strong>&blacktriangleright; Sim</strong> in the bottom HUD to watch the exact execution sequence — including multi-pass repetitions and pass badges (<code>F2 1/2</code>) — trace across your live camera feed.</p>
+              <ul class="step-points">
+                <li><strong>Two Framing Modes:</strong> Press <kbd>F</kbd> to trace the red pointer around <strong>One Box</strong> (entire job) or <strong>Each Item</strong> (individual bounding boxes with dark jumps between them). Switch modes live while framing.</li>
+                <li><strong>Hardware Consent:</strong> Close the door, verify <code>HEAD Z</code> matches calibration, click <strong>Arm Foot Pedal</strong>, and press-and-release the physical foot pedal once to fire.</li>
+                <li><strong>Auto-Disarm:</strong> Any edit, mode switch, or completed run disarms immediately so every run requires fresh operator intent.</li>
+              </ul>
+            </div>
+            <div class="step-media">
+              <figure class="shot-frame" data-lightbox data-caption="Step 5: Live cut-order simulation mid-sweep showing the amber beam crosshair, active pass badge (F2 1/2), and timeline scrubber over the bed.">
+                <img src="screenshots/studio-sim-playback.png" alt="Cut-order simulation playback mid-sweep with laser crosshair and pass counter" loading="lazy" />
+                <span class="zoom-hint">Zoom</span>
+              </figure>
+              <div class="step-caption">Cut-order simulation scrubbing through pass 1 of 2 with live beam crosshair.</div>
+            </div>
+          </article>
+
+          <!-- Step 6 -->
+          <article class="step-row reverse">
+            <div class="step-copy">
+              <span class="step-num">Step 6 · Oversized Parts</span>
+              <h3>Multi-shot marking with Guided Shots &amp; AprilTags</h3>
+              <p>Need to mark a 182 &times; 100 mm panel that won't fit inside a single 69 &times; 69 mm galvo field? Switch to <strong>Guided Shots</strong> in the top-left toggle.</p>
+              <ul class="step-points">
+                <li><strong>Automatic shot partitioning:</strong> Starpress groups your SVG's <code>engrave</code> layer so every logo, QR code, and label block stays intact inside a single shot — never sliced across seams.</li>
+                <li><strong>AprilTag pose tracking:</strong> Stick 4+ <code>tag36h11</code> tags around the part, slide it through several poses so the camera locks in rigid geometry, and follow the on-screen arrow to each shot.</li>
+                <li><strong>Motion guard:</strong> If the workpiece shifts during a shot or tags drop out, firing halts immediately.</li>
+              </ul>
+            </div>
+            <div class="step-media">
+              <figure class="shot-frame" data-lightbox data-caption="Step 6: Guided Shots mode tracking four AprilTags on a 182 × 100 mm panel with an automatic 5-shot execution plan on the right.">
+                <img src="screenshots/guided-shots.png" alt="Guided Shots mode showing AprilTag-tracked oversized panel and 5-shot plan" loading="lazy" />
+                <span class="zoom-hint">Zoom</span>
+              </figure>
+              <div class="step-caption">AprilTag-tracked 182 &times; 100 mm plate automatically split into 5 seam-free shots.</div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section class="band" id="quickstart">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="section-kicker">Try It Locally or Deploy</div>
+          <h2>Run the full simulator in two minutes — no laser required</h2>
+          <p>The built-in simulator renders a synthetic camera stream, draggable workpieces, simulated foot pedal, door interlock, and Head Z axis so you can test workflows safely on any laptop.</p>
+        </div>
+
+        <div class="two-col">
+          <div class="code-card">
+            <div class="code-head">
+              <span>1. Local Simulator (Linux / macOS)</span>
+              <button class="copy-btn" data-copy>Copy</button>
+            </div>
+            <pre><code><span class="cmt"># Clone and install WASM + Trunk prerequisites</span>
+git clone https://github.com/meawoppl/starpress.git
+cd starpress
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
+
+<span class="cmt"># Build embedded frontend and run simulator</span>
+(cd frontend &amp;&amp; trunk build)
+cargo run -p backend -- --simulate</code></pre>
+            <div class="code-note">
+              Open <strong>http://localhost:3000</strong> in your browser. Click <em>Calibrate (Red Dot)</em> to run the zero-mark calibration inside the simulator.
+            </div>
+          </div>
+
+          <div class="code-card">
+            <div class="code-head">
+              <span>2. Cross-Compile &amp; Deploy to Omni X Pi 4</span>
+              <button class="copy-btn" data-copy>Copy</button>
+            </div>
+            <pre><code><span class="cmt"># Install aarch64 cross-linker &amp; target</span>
+sudo apt install gcc-aarch64-linux-gnu
+rustup target add aarch64-unknown-linux-gnu
+
+<span class="cmt"># Build and install starpress.service on the Pi</span>
+scripts/deploy.sh omni-pi.local
+
+<span class="cmt"># Forward localhost:3000 securely over SSH</span>
+ssh -L 3000:localhost:3000 omni-pi.local</code></pre>
+            <div class="code-note">
+              Pi 4 Cortex-A72 flags are preconfigured in <code>.cargo/config.toml</code>. Inspect service logs anytime with <code>journalctl -u starpress -f</code>.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Shortcuts & Viewport Navigation -->
+    <section class="band" id="shortcuts">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="section-kicker">Speed on the Bench</div>
+          <h2>Keyboard shortcuts &amp; viewport navigation</h2>
+          <p>Studio auto-detects laptop trackpads vs. scroll-wheel mice (or lets you lock <code>Nav: Auto / Pad / Mouse</code> in the bottom HUD).</p>
+        </div>
+
+        <div class="two-col">
+          <div>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Shortcut</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><kbd>V</kbd> / <kbd>H</kbd></td><td>Select tool / Hand (Pan) tool</td></tr>
+                <tr><td><kbd>R</kbd> <kbd>O</kbd> <kbd>L</kbd> <kbd>T</kbd> <kbd>Q</kbd></td><td>Rectangle, Ellipse, Line, Text, QR Code</td></tr>
+                <tr><td><kbd>F</kbd></td><td>Toggle Red Pointer Framing</td></tr>
+                <tr><td><kbd>Ctrl+G</kbd> / <kbd>Ctrl+Shift+G</kbd></td><td>Rigid Group / Ungroup selection</td></tr>
+                <tr><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Shift+Z</kbd></td><td>Undo / Redo (50-step history)</td></tr>
+                <tr><td><kbd>Ctrl+D</kbd></td><td>Duplicate selection</td></tr>
+                <tr><td><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>Delete selection</td></tr>
+                <tr><td><kbd>Arrows</kbd> / <kbd>Shift+Arrows</kbd></td><td>Nudge 0.1 mm / 1.0 mm</td></tr>
+                <tr><td><kbd>Space</kbd> + Drag</td><td>Temporary pan</td></tr>
+                <tr><td><kbd>Esc</kbd></td><td>Stop framing / exit group / clear selection</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <span class="card-badge">Trackpad &amp; Mouse</span>
+            <h3>Viewport &amp; Grouping Tips</h3>
+            <ul class="step-points">
+              <li><strong>Mouse:</strong> Scroll wheel zooms toward the cursor; middle-drag, <kbd>Space</kbd> + drag, or the Hand tool (<kbd>H</kbd>) pans.</li>
+              <li><strong>Laptop Trackpad:</strong> Two-finger scroll pans smoothly; two-finger pinch zooms toward the cursor.</li>
+              <li><strong>Quick Recenter:</strong> Click <code>Fit</code> or <code>100%</code> in the bottom HUD to frame the 69 &times; 69 mm laser field.</li>
+              <li><strong>Rigid Groups:</strong> Clicking or dragging any member moves the whole group together. <strong>Double-click</strong> a group on the canvas to step inside and edit individual items; press <kbd>Esc</kbd> to step back out.</li>
+              <li><strong>Context Menu:</strong> Right-click anywhere on the stage for quick framing, alignment, grouping, and duplication.</li>
+              <li><strong>Projects &amp; History:</strong> Save/reload named workspaces under <strong>Projects</strong> and audit every completed or stopped run in <strong>Log</strong> (<code>history.jsonl</code>).</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section class="band" id="architecture">
+      <div class="wrap">
+        <div class="section-head">
+          <div class="section-kicker">Rust Workspace</div>
+          <h2>Single-binary architecture with zero database</h2>
+          <p>All state lives in atomic plain JSON and JSONL files under <code>DATA_DIR</code>. The Yew + WebAssembly frontend is embedded directly inside the Axum backend binary at compile time.</p>
+        </div>
+
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Crate</th>
+              <th>Responsibility</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>shared</code></td><td>Wire protocol messages, Studio document schema, camera model, and coupled bed/galvo orientation math</td></tr>
+            <tr><td><code>art</code></td><td>SVG &amp; raster import, Hack vector font &amp; QR compilation, polygon hatching/kerf/tabs, and multi-shot planning</td></tr>
+            <tr><td><code>vision</code></td><td>AprilTag detection, zero-mark red-pointer &amp; dot-grid camera calibration, and workpiece motion checks</td></tr>
+            <tr><td><code>laser</code></td><td>Omni X controller USB protocol, short dark-ended list framing, Z-column moves, supervision, and <code>SimBoard</code></td></tr>
+            <tr><td><code>scene</code></td><td>Synthetic camera renderer for <code>--simulate</code> mode and automated integration tests</td></tr>
+            <tr><td><code>backend</code></td><td>Axum HTTP/WebSocket server, deterministic safety <code>Engine</code>, camera &amp; laser threads, atomic JSON persistence</td></tr>
+            <tr><td><code>frontend</code></td><td>Yew + WASM + WebGL zero-blue Studio &amp; Guided Shots web application</td></tr>
+          </tbody>
+        </table>
+
+        <p style="margin-top: 18px; color: var(--text-dim); font-size: 0.94rem;">
+          Deep dive: read <a href="https://github.com/meawoppl/starpress/blob/main/docs/STUDIO_ARCHITECTURE.md" target="_blank" rel="noopener">docs/STUDIO_ARCHITECTURE.md</a> and <a href="https://github.com/meawoppl/starpress/blob/main/README.md" target="_blank" rel="noopener">README.md</a> on GitHub.
+        </p>
+      </div>
+    </section>
+
+    <!-- Safety -->
+    <section class="band" id="safety">
+      <div class="wrap">
+        <div class="safety-box">
+          <div class="safety-head">
+            <span class="safety-pill">Class 4 · 355 nm UV</span>
+            <h2>Safety &amp; Physical Interlocks</h2>
+          </div>
+          <p style="margin: 0; color: var(--text-dim);">
+            The ComMarker Omni X is a <strong>12 W, 355 nm ultraviolet laser</strong>. Software supervision is an extra layer of protection, never a replacement for enclosure interlocks, extraction, and certified eyewear.
+          </p>
+
+          <div class="safety-grid">
+            <div class="safety-item">
+              <strong>Certified 355 nm Eyewear &amp; Zero-Blue UI</strong>
+              Keep the enclosure door closed. Door override lasts for a single arming only, and everyone in the room must wear certified 355 nm UV safety glasses — Starpress uses strictly amber/green/red/warm-white tones so nothing disappears behind amber filters.
+            </div>
+            <div class="safety-item">
+              <strong>Physical Foot Pedal Consent</strong>
+              The browser can import, frame, arm, and stop — it can never fire UV on its own. Only a full press-and-release of the physical foot pedal starts emission, and only while every safety check stays green.
+            </div>
+            <div class="safety-item">
+              <strong>Immediate Fault Interruption &amp; Lockout</strong>
+              Firing halts immediately if the camera feed drops, the door opens, Head Z drifts, the pedal is tapped again, or AprilTags move in Shots mode. After any fault, the machine stays locked out until inspected and acknowledged.
+            </div>
+            <div class="safety-item">
+              <strong>Active Supervision &amp; Fume Extraction</strong>
+              Never leave the machine unattended — especially during multi-pass or Z-stepped cuts that can ignite flammable substrates. Always run fume extraction, keep an extinguisher nearby, and test new settings on scrap first.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <div>
+        <strong style="color: var(--text);">Starpress</strong> &middot; Built in Rust + WebAssembly for the ComMarker Omni X (355 nm UV).
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/meawoppl/starpress" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/meawoppl/starpress/blob/main/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/meawoppl/starpress/blob/main/docs/STUDIO_ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+        <a href="#top">Back to top &uarr;</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Interactive Lightbox -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot viewer">
+    <div class="lightbox-inner">
+      <img id="lb-img" src="" alt="" />
+      <div class="lightbox-bar">
+        <span id="lb-cap"></span>
+        <div class="lightbox-controls">
+          <button class="lightbox-btn" id="lb-prev" type="button">&larr; Prev</button>
+          <button class="lightbox-btn" id="lb-next" type="button">Next &rarr;</button>
+          <button class="lightbox-btn" id="lb-close" type="button">Close (Esc)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      // Lightbox zoom for screenshots
+      const frames = Array.from(document.querySelectorAll('[data-lightbox]'));
+      const lb = document.getElementById('lightbox');
+      const lbImg = document.getElementById('lb-img');
+      const lbCap = document.getElementById('lb-cap');
+      let idx = 0;
+
+      function show(i) {
+        idx = (i + frames.length) % frames.length;
+        const img = frames[idx].querySelector('img');
+        lbImg.src = img.src;
+        lbImg.alt = img.alt;
+        lbCap.textContent = frames[idx].dataset.caption || img.alt;
+        lb.classList.add('open');
+      }
+
+      function hide() {
+        lb.classList.remove('open');
+      }
+
+      frames.forEach((f, i) => f.addEventListener('click', () => show(i)));
+      document.getElementById('lb-prev').addEventListener('click', (e) => { e.stopPropagation(); show(idx - 1); });
+      document.getElementById('lb-next').addEventListener('click', (e) => { e.stopPropagation(); show(idx + 1); });
+      document.getElementById('lb-close').addEventListener('click', hide);
+      lb.addEventListener('click', (e) => { if (e.target === lb) hide(); });
+      document.addEventListener('keydown', (e) => {
+        if (!lb.classList.contains('open')) return;
+        if (e.key === 'Escape') hide();
+        if (e.key === 'ArrowLeft') show(idx - 1);
+        if (e.key === 'ArrowRight') show(idx + 1);
+      });
+
+      // One-click copy for code cards
+      document.querySelectorAll('[data-copy]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const code = btn.closest('.code-card').querySelector('pre').innerText;
+          navigator.clipboard?.writeText(code).then(() => {
+            const orig = btn.textContent;
+            btn.textContent = 'Copied!';
+            setTimeout(() => { btn.textContent = orig; }, 1400);
+          });
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
