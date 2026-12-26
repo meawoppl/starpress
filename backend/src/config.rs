@@ -9,6 +9,8 @@ use std::path::PathBuf;
 pub struct Config {
     pub host: String,
     pub port: u16,
+    /// Optional dedicated read-only HTTP port rendering what will be applied on the next pedal push.
+    pub preview_port: Option<u16>,
     /// Camera calibration, the job in progress and the designs.
     pub data: PathBuf,
     /// Laser run records, shared with the `omni-z` tools.
@@ -28,6 +30,20 @@ impl Config {
             tracing::warn!("PORT is not a number, using 3000");
             3000
         });
+        let preview_port = env::var("PREVIEW_PORT")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .and_then(|v| match v.parse::<u16>() {
+                Ok(p) => {
+                    tracing::info!("Config: PREVIEW_PORT={p}");
+                    Some(p)
+                }
+                Err(_) => {
+                    tracing::warn!("PREVIEW_PORT={v} is not a valid port, ignoring");
+                    None
+                }
+            });
         let data = PathBuf::from(text("DATA_DIR", "data"));
         let (data, state) = if simulate {
             let data = data.join("simulated");
@@ -39,6 +55,7 @@ impl Config {
         Self {
             host: text("HOST", "0.0.0.0"),
             port,
+            preview_port,
             data,
             state,
         }
@@ -47,5 +64,10 @@ impl Config {
     /// The `host:port` address to bind the server to.
     pub fn bind_addr(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    /// The `host:preview_port` address for the dedicated next-pedal preview server, if configured.
+    pub fn preview_bind_addr(&self) -> Option<String> {
+        self.preview_port.map(|p| format!("{}:{}", self.host, p))
     }
 }

@@ -915,7 +915,7 @@ impl Engine {
         }
     }
 
-    fn cannot_arm_studio(
+    pub(crate) fn cannot_arm_studio(
         &self,
         ignore_door: bool,
         ignore_calibration: bool,
@@ -1997,5 +1997,55 @@ impl Engine {
             studio_doc_version: self.doc.version,
             frames_per_second: self.fps,
         }
+    }
+
+    /// Switches to Studio mode (when idle) and replaces the active Studio document.
+    pub(crate) fn stage_studio(
+        &mut self,
+        doc: Document,
+        now: Instant,
+    ) -> Result<Arc<Document>, String> {
+        if self.busy() {
+            return Err("Wait until marking finishes before staging new artwork.".into());
+        }
+        if self.workspace != WorkspaceMode::Studio {
+            self.disarm();
+            self.framing = None;
+            self.workspace = WorkspaceMode::Studio;
+        }
+        self.update(doc, now)
+    }
+
+    /// Live AprilTag workpiece alignment mapped into current Studio bed coordinates, if tracked.
+    pub(crate) fn workpiece_alignment(
+        &self,
+        now: Instant,
+    ) -> Option<shared::WorkpieceAlignmentInfo> {
+        let sight = self.fresh(now)?;
+        let fit = sight.fit.as_ref()?;
+        let to_bed = |p: Point| {
+            self.orientation
+                .from_base_bed(shared::galvo_to_bed(fit.to_galvo(p)))
+        };
+        let o = to_bed(Point::new(0.0, 0.0));
+        let ex = to_bed(Point::new(1.0, 0.0));
+        let ey = to_bed(Point::new(0.0, 1.0));
+        let workpiece_to_bed =
+            shared::Affine2D([ex.x - o.x, ex.y - o.y, ey.x - o.x, ey.y - o.y, o.x, o.y]);
+        let face_to_picture = self.job.as_ref().and_then(|job| {
+            let map = self.camera.as_ref().map(|c| &c.map);
+            let face = job.face();
+            let picture = face.map(|p| map.map_or(p, |m| m.to_picture(fit.to_galvo(p))));
+            homography(face, picture)
+        });
+        Some(shared::WorkpieceAlignmentInfo {
+            source: "apriltag".into(),
+            label: self.job.as_ref().map(|j| j.design.name.clone()),
+            pose: Some(fit.pose),
+            rms_mm: Some(fit.rms_mm),
+            tags_used: fit.tags_used as usize,
+            workpiece_to_bed,
+            face_to_picture,
+        })
     }
 }

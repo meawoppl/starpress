@@ -51,6 +51,9 @@ struct Args {
     /// Run against a pretend machine, camera and part.
     #[arg(long)]
     simulate: bool,
+    /// Optional dedicated read-only HTTP port rendering what will be applied on the next pedal push.
+    #[arg(long)]
+    preview_port: Option<u16>,
 }
 
 pub struct AppState {
@@ -63,6 +66,8 @@ pub struct AppState {
     pub assets: Assets,
     pub projects: Projects,
     pub history: History,
+    pub preview_port: Option<u16>,
+    pub script_alignment: Mutex<Option<shared::WorkpieceAlignmentInfo>>,
 }
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -127,11 +132,43 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             post(handlers::studio::load_project),
         )
         .route(shared::STUDIO_HISTORY_PATH, get(handlers::studio::history))
+        .route(shared::SCRIPT_CONTEXT_PATH, get(handlers::script::context))
+        .route(shared::SCRIPT_FRAME_PATH, get(handlers::script::frame))
+        .route(shared::SCRIPT_MARK_PATH, post(handlers::script::mark))
+        .route(shared::SCRIPT_STAGE_PATH, post(handlers::script::mark))
+        .route(
+            shared::SCRIPT_PREVIEW_PATH,
+            get(handlers::script::preview_html),
+        )
+        .route(
+            shared::SCRIPT_API_PREVIEW_PATH,
+            get(handlers::script::preview_html),
+        )
+        .route(
+            shared::SCRIPT_PREVIEW_SVG_PATH,
+            get(handlers::script::preview_svg),
+        )
+        .route(shared::SCRIPT_ARM_PATH, post(handlers::script::arm))
+        .route(shared::SCRIPT_DISARM_PATH, post(handlers::script::disarm))
         .route(shared::AppSocket::PATH, handlers::websocket::handler())
         .layer(middleware::from_fn(handlers::websocket::same_origin))
         .layer(DefaultBodyLimit::max(LARGEST_UPLOAD))
         .with_state(state)
         .merge(frontend)
+}
+
+/// Build the dedicated read-only preview router served on `--preview-port` / `PREVIEW_PORT`.
+///
+/// Renders live rectified camera video overlaid with the exact compiled toolpaths and
+/// alignment that will be applied on the next foot pedal push.
+pub fn build_preview_app(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/", get(handlers::script::preview_port_html))
+        .route("/preview.svg", get(handlers::script::preview_svg))
+        .route("/frame.jpg", get(handlers::script::frame))
+        .route("/state.json", get(handlers::script::preview_port_state))
+        .route(shared::HEALTH_PATH, get(handlers::health::health))
+        .with_state(state)
 }
 
 /// Starts the laser, camera and vision threads and returns the state they share.
@@ -209,6 +246,8 @@ fn start(config: &Config, simulate: bool) -> anyhow::Result<Arc<AppState>> {
         assets,
         projects: Projects::new(projects),
         history: History::within(&config.data),
+        preview_port: config.preview_port,
+        script_alignment: Mutex::new(None),
     }))
 }
 
@@ -248,7 +287,10 @@ async fn main() -> anyhow::Result<()> {
     }));
 
     dotenvy::dotenv().ok();
-    let config = Config::from_env(args.simulate);
+    let mut config = Config::from_env(args.simulate);
+    if let Some(port) = args.preview_port {
+        config.preview_port = Some(port);
+    }
     if args.simulate {
         tracing::warn!("SIMULATED machine, camera and part");
     }
@@ -257,10 +299,28 @@ async fn main() -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind(config.bind_addr()).await?;
     tracing::info!("Listening on {}", listener.local_addr()?);
+
+    let preview_listener = match config.preview_bind_addr() {
+        Some(addr) => {
+            let l = tokio::net::TcpListener::bind(addr).await?;
+            tracing::info!("Next-pedal preview listening on {}", l.local_addr()?);
+            Some(l)
+        }
+        None => None,
+    };
+
     // Video streams never end by themselves, so there is no waiting for them.
-    tokio::select! {
-        served = axum::serve(listener, build_app(state.clone())) => served?,
-        () = shutdown_signal() => {}
+    if let Some(preview_listener) = preview_listener {
+        tokio::select! {
+            served = axum::serve(listener, build_app(state.clone())) => served?,
+            preview = axum::serve(preview_listener, build_preview_app(state.clone())) => preview?,
+            () = shutdown_signal() => {}
+        }
+    } else {
+        tokio::select! {
+            served = axum::serve(listener, build_app(state.clone())) => served?,
+            () = shutdown_signal() => {}
+        }
     }
     // The running list has to end, and the controller to reset, before this process goes.
     lock(&state.engine).handle(shared::ClientMsg::Stop, Instant::now());

@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::exif::tests::photo;
 use crate::handlers::websocket::handle;
 use crate::studio::Compiled;
-use crate::{build_app, lock, start, AppState};
+use crate::{build_app, build_preview_app, lock, start, AppState};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use laser::records::Stroke;
@@ -37,6 +37,7 @@ fn config(dir: &std::path::Path) -> Config {
     Config {
         host: String::new(),
         port: 0,
+        preview_port: None,
         data: dir.into(),
         state: dir.join("laser"),
     }
@@ -972,4 +973,193 @@ async fn studio_cut_z_stepping_steps_down_and_returns_to_surface() {
         "expected ~120.0 mm across 3 cut layers, got {total_mm:.3} mm"
     );
     assert!(!dir.path().join("laser/unconfirmed.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scriptable_star_marking_api_and_preview_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.preview_port = Some(3001);
+    let bed = Bed(start(&cfg, true).unwrap());
+    let wait = Instant::now() + Duration::from_secs(10);
+    loop {
+        let live = lock(&bed.0.engine).live(Instant::now());
+        if live.machine.connected && live.frames_per_second > 0.0 && bed.0.frames.borrow().is_some()
+        {
+            break;
+        }
+        assert!(Instant::now() < wait, "simulator never came online");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 1. Fetch live context (with inline base64 frame) and standalone JPEG frame.
+    let (code, body) = bed
+        .get("/api/script/context?include_frame=true&include_preview=true")
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let ctx: shared::ScriptContext = serde_json::from_slice(&body).unwrap();
+    assert!(ctx.frame.available);
+    assert!(ctx
+        .frame
+        .jpeg_base64
+        .as_deref()
+        .is_some_and(|s| s.len() > 100));
+    assert_eq!(ctx.preview_port, Some(3001));
+
+    let (code, jpeg) = bed.get(shared::SCRIPT_FRAME_PATH).await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(jpeg.starts_with(&[0xff, 0xd8]), "expected JPEG SOI header");
+
+    // 2. Stage a parametric starfield with keepouts, explicit alignment, and preset.
+    let mark_req = shared::ScriptMarkRequest {
+        name: Some("Constellation Plate".into()),
+        replace: true,
+        alignment: Some(shared::ScriptAlignment {
+            tx_mm: 2.5,
+            ty_mm: -1.5,
+            rotation_deg: 15.0,
+            label: Some("Fixture A".into()),
+            ..Default::default()
+        }),
+        stars: Some(shared::StarfieldSpec {
+            width_mm: 40.0,
+            height_mm: 30.0,
+            seed: 99,
+            star_count: 18,
+            dot_count: 24,
+            keepouts: vec![shared::KeepoutZone::Rect {
+                x: -6.0,
+                y: -4.0,
+                width: 12.0,
+                height: 8.0,
+            }],
+            ..Default::default()
+        }),
+        preset: Some("cf-white".into()),
+        arm: true,
+        ignore_calibration: true,
+        ..Default::default()
+    };
+    let req = Request::post(shared::SCRIPT_MARK_PATH)
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&mark_req).unwrap()))
+        .unwrap();
+    let (code, body) = bed.request(req).await;
+    assert_eq!(
+        code,
+        StatusCode::OK,
+        "mark failed: {}",
+        String::from_utf8_lossy(&body)
+    );
+    let staged: shared::ScriptMarkResponse = serde_json::from_slice(&body).unwrap();
+    assert!(staged.stars_placed >= 20, "placed {}", staged.stars_placed);
+    assert!(staged.alignment_applied.is_some());
+    assert!(staged.arm_error.is_none(), "{:?}", staged.arm_error);
+    assert!(staged.next_pedal.armed);
+    assert!(staged.next_pedal.strokes > 0);
+    assert_eq!(staged.next_pedal.doc_name, "Constellation Plate");
+    assert_eq!(staged.next_pedal.compiled_version, Some(staged.doc_version));
+
+    // 3. Dedicated preview-port router serves HTML, SVG, JPEG frame, and full state.json.
+    let preview_get = |path: &'static str| {
+        let state = bed.0.clone();
+        async move {
+            let resp = build_preview_app(state)
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 24)
+                .await
+                .unwrap()
+                .to_vec();
+            (status, bytes)
+        }
+    };
+
+    let (code, html_bytes) = preview_get("/").await;
+    assert_eq!(code, StatusCode::OK);
+    let html = String::from_utf8(html_bytes).unwrap();
+    assert!(html.contains("NEXT PEDAL PUSH"));
+    assert!(html.contains("PREVIEW PORT :3001"));
+
+    let (code, svg_bytes) = preview_get("/preview.svg").await;
+    assert_eq!(code, StatusCode::OK);
+    let svg = String::from_utf8(svg_bytes).unwrap();
+    assert!(svg.starts_with("<svg "));
+    assert!(svg.contains("Constellation Plate"));
+    assert!(svg.contains("<path d=\"M"));
+
+    let (code, pframe) = preview_get("/frame.jpg").await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(pframe.starts_with(&[0xff, 0xd8]));
+
+    let (code, state_bytes) = preview_get("/state.json").await;
+    assert_eq!(code, StatusCode::OK);
+    let pstate: shared::ScriptContext = serde_json::from_slice(&state_bytes).unwrap();
+    assert!(pstate.preview.is_some());
+    assert_eq!(
+        pstate.alignment.as_ref().and_then(|a| a.label.as_deref()),
+        Some("Fixture A")
+    );
+    assert!(pstate.preview.as_ref().unwrap().total_strokes > 0);
+
+    // 4. Disarm, stage custom SVG with alignment, re-arm via /api/script/arm, and fire via pedal!
+    let (code, body) = bed.post(shared::SCRIPT_DISARM_PATH, Body::empty()).await;
+    assert_eq!(code, StatusCode::OK);
+    let disarmed: shared::NextPedalSummary = serde_json::from_slice(&body).unwrap();
+    assert!(!disarmed.armed);
+
+    let svg_req = shared::ScriptMarkRequest {
+        name: Some("Script Ring".into()),
+        replace: true,
+        alignment: Some(shared::ScriptAlignment {
+            tx_mm: -4.0,
+            ty_mm: 3.0,
+            ..Default::default()
+        }),
+        svg: Some(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="12mm" height="12mm" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="none" stroke="#000" stroke-width="0.2"/></svg>"##
+                .into(),
+        ),
+        preset: Some("al-score".into()),
+        arm: false,
+        ..Default::default()
+    };
+    let req = Request::post(shared::SCRIPT_STAGE_PATH)
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&svg_req).unwrap()))
+        .unwrap();
+    let (code, body) = bed.request(req).await;
+    assert_eq!(code, StatusCode::OK);
+    let svg_staged: shared::ScriptMarkResponse = serde_json::from_slice(&body).unwrap();
+    assert!(svg_staged.next_pedal.polylines > 0);
+    assert!(!svg_staged.next_pedal.armed);
+
+    let arm_req = Request::post(shared::SCRIPT_ARM_PATH)
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::to_vec(&shared::ScriptArmRequest {
+                ignore_door: false,
+                ignore_calibration: true,
+            })
+            .unwrap(),
+        ))
+        .unwrap();
+    let (code, _) = bed.request(arm_req).await;
+    assert_eq!(code, StatusCode::OK);
+    bed.until("ready", |p| *p == Phase::Ready).await;
+    bed.click().await;
+    bed.until("marking", |p| matches!(p, Phase::Marking { .. }))
+        .await;
+    bed.until("completed", |p| {
+        !matches!(p, Phase::Checking | Phase::Marking { .. })
+    })
+    .await;
+    assert_eq!(bed.phase(), Phase::Disarmed, "{:?}", bed.said());
+    let mark_count = bed.0.bench.as_ref().unwrap().board.lock().marks.len();
+    assert!(
+        mark_count > 0,
+        "expected pedal push to mark script-staged SVG"
+    );
 }

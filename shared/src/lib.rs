@@ -8,9 +8,11 @@
 
 pub mod camera;
 pub mod doc;
+pub mod script;
 
 pub use camera::*;
 pub use doc::*;
+pub use script::*;
 
 use serde::{Deserialize, Serialize};
 use ws_bridge::WsEndpoint;

@@ -163,6 +163,67 @@ The **Head Z** readout in the top bar, canvas HUD, and framing banner shows the 
 
 ---
 
+### Scriptable Star Marking API & Preview Port
+
+Starpress exposes a scriptable HTTP API and zero-dependency Python SDK ([`scripts/starpress_api.py`](scripts/starpress_api.py)) that receive the live camera frame and optional workplace/workpiece alignment, stage parametric starfields or arbitrary SVGs, and render **exactly what will be applied on the next foot pedal push** on a dedicated preview port.
+
+#### Start Starpress with a Dedicated Preview Port
+
+```sh
+# Built-in read-only preview port via CLI flag or PREVIEW_PORT env var
+cargo run -p backend -- --simulate --preview-port 3001
+```
+
+Open **http://localhost:3001** (or **http://localhost:3000/preview**) for a live WebGL-rectified, zero-blue overlay of the compiled strokes, alignment axes, `69 × 69 mm` field, and armed/refusal status.
+
+#### Python Script Hook (Receives Live Frame + Optional Alignment)
+
+```python
+from scripts.starpress_api import run_script_hook
+
+def make_stars(frame_jpeg: bytes, alignment: dict | None, ctx: dict) -> dict:
+    # Inspect frame_jpeg (raw JPEG bytes) and optional AprilTag/fixture alignment
+    return {
+        "name": "Constellation Plate",
+        "preset": "cf-white",
+        "alignment": {"tx_mm": 2.0, "ty_mm": -1.5, "rotation_deg": 15.0, "label": "Fixture A"},
+        "stars": {
+            "width_mm": 48.0,
+            "height_mm": 36.0,
+            "star_count": 36,
+            "dot_count": 48,
+            "seed": 42,
+            "keepouts": [{"shape": "circle", "cx": 0.0, "cy": 0.0, "radius": 8.0}],
+        },
+    }
+
+# Stages the mark and serves the live next-pedal-push preview on port 3001 (with Re-run button)
+run_script_hook("http://127.0.0.1:3000", make_stars, preview_port=3001)
+```
+
+Or run directly from the CLI:
+
+```sh
+python3 scripts/starpress_api.py \
+  --url http://127.0.0.1:3000 \
+  --preview-port 3001 \
+  --stars 36 --dots 48 --tx 2.0 --ty -1.5 --rot 15 \
+  --keepout-circle 0,0,8
+```
+
+#### HTTP Endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/script/context` | Live frame metadata (`?include_frame=true` for base64 JPEG), active alignment, camera map, and `next_pedal` summary (`?include_preview=true` for compiled strokes) |
+| `GET /api/script/frame.jpg` | Latest live camera frame (`image/jpeg`) |
+| `POST /api/script/mark` | Stage parametric `stars`, `svg`, and/or `objects` with optional `alignment` (`tx_mm`, `ty_mm`, `rotation_deg`, `matrix`, `use_workpiece_pose`), `preset`/`op`, and optional `arm: true` (compiles synchronously) |
+| `POST /api/script/arm` / `disarm` | Arm or disarm the **physical foot pedal** (HTTP can never fire UV without pedal consent) |
+| `GET /preview` & `GET /api/script/preview.svg` | Live HTML+WebGL or standalone vector SVG preview of what will be marked on the next pedal push |
+| `PREVIEW_PORT` / `--preview-port` | Dedicated read-only server serving `/` (live HTML), `/preview.svg`, `/frame.jpg`, and `/state.json` |
+
+---
+
 ## Safety
 
 This is a **12 W, 355 nm ultraviolet laser**. Camera supervision is an extra check, **not** a safety interlock — it cannot detect objects already resting on the workpiece before arming.
@@ -192,5 +253,6 @@ State is stored in plain JSON/JSONL files (no database). See [docs/STUDIO_ARCHIT
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `HOST`, `PORT` | `0.0.0.0`, `3000` | Listen address and port |
+| `PREVIEW_PORT` | *(unset)* | Optional dedicated read-only HTTP port rendering what will be applied on the next pedal push |
 | `DATA_DIR` | `data` | Calibration, designs, active job, Studio `workspace.json`, `assets/`, `projects/`, `history.jsonl` |
 | `STATE_DIR` | `/var/lib/omni-z` | Laser run records shared with `omni-z` tools |

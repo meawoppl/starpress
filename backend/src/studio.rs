@@ -434,6 +434,13 @@ fn compile(doc: &Document, orientation: BedOrientation, assets: &Loaded) -> Comp
     })
 }
 
+/// Compiles `doc` immediately with any referenced raster assets, ready for `Engine::compiled`.
+pub fn compile_now(doc: &Document, orientation: BedOrientation, assets: &Assets) -> Arc<Compiled> {
+    let mut loaded = Loaded::default();
+    loaded.follow(doc, assets);
+    Arc::new(compile(doc, orientation, &loaded))
+}
+
 /// Compiles the newest document whenever it changes, one at a time.
 pub fn keep_compiled(engine: &Mutex<Engine>, assets: &Assets) {
     let mut loaded = Loaded::default();

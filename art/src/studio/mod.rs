@@ -72,6 +72,28 @@ pub fn generate_test_grid(
     test_grid::generate(doc, req)
 }
 
+/// Generates a deterministic parametric starfield into `doc`, applying `alignment` into bed mm.
+pub fn generate_stars(
+    doc: &mut Document,
+    name: &str,
+    spec: &shared::StarfieldSpec,
+    alignment: shared::Affine2D,
+    op: Option<shared::LaserOp>,
+) -> Result<stars::StarfieldOutcome, String> {
+    stars::generate(doc, name, spec, alignment, op)
+}
+
+/// Applies a local-to-bed alignment transform to the top-level objects in `added_ids`.
+pub fn apply_alignment_to_roots(
+    doc: &mut Document,
+    added_ids: &[ObjId],
+    alignment: shared::Affine2D,
+) {
+    stars::apply_alignment_to_roots(doc, added_ids, alignment);
+}
+
+pub use stars::StarfieldOutcome;
+
 /// Exports the Studio document as a clean physical-mm SVG file.
 pub fn export_svg(doc: &Document) -> String {
     svg_export::export(doc)
@@ -82,6 +104,7 @@ mod contour;
 mod geometry;
 mod hatch;
 mod raster;
+mod stars;
 mod svg_export;
 mod svg_import;
 mod test_grid;
