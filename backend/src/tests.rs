@@ -119,6 +119,20 @@ impl Bed {
         }
     }
 
+    /// Waits briefly for the laser thread to remove `laser/unconfirmed.json`, which happens
+    /// right after `Engine::marked` transitions the phase to `Disarmed`.
+    async fn settled(&self, dir: &std::path::Path) {
+        let pending = dir.join("laser/unconfirmed.json");
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while pending.exists() {
+            assert!(
+                Instant::now() < give_up,
+                "laser/unconfirmed.json was never settled"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     async fn click(&self) {
         // The pedal has to be seen up first.
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -567,7 +581,7 @@ async fn a_drawing_becomes_marks_where_it_was_put() {
     })
     .await;
     assert_eq!(bed.phase(), Phase::Disarmed, "{:?}", bed.said());
-    assert!(!dir.path().join("laser/unconfirmed.json").exists());
+    bed.settled(dir.path()).await;
 
     // It is in the history shortly after.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -972,7 +986,7 @@ async fn studio_cut_z_stepping_steps_down_and_returns_to_surface() {
         (total_mm - 120.0).abs() < 0.2,
         "expected ~120.0 mm across 3 cut layers, got {total_mm:.3} mm"
     );
-    assert!(!dir.path().join("laser/unconfirmed.json").exists());
+    bed.settled(dir.path()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1059,6 +1073,9 @@ async fn scriptable_star_marking_api_and_preview_port() {
     assert!(staged.next_pedal.strokes > 0);
     assert_eq!(staged.next_pedal.doc_name, "Constellation Plate");
     assert_eq!(staged.next_pedal.compiled_version, Some(staged.doc_version));
+    // Wait for vision to deliver a fresh post-arm clear-view frame so Phase::Ready is reached.
+    bed.until("armed starfield ready", |p| *p == Phase::Ready)
+        .await;
 
     // 3. Dedicated preview-port router serves HTML, SVG, JPEG frame, and full state.json.
     let preview_get = |path: &'static str| {
@@ -1098,6 +1115,7 @@ async fn scriptable_star_marking_api_and_preview_port() {
     assert_eq!(code, StatusCode::OK);
     let pstate: shared::ScriptContext = serde_json::from_slice(&state_bytes).unwrap();
     assert!(pstate.preview.is_some());
+    assert!(pstate.next_pedal.will_fire_on_pedal);
     assert_eq!(
         pstate.alignment.as_ref().and_then(|a| a.label.as_deref()),
         Some("Fixture A")
@@ -1131,7 +1149,12 @@ async fn scriptable_star_marking_api_and_preview_port() {
         .body(Body::from(serde_json::to_vec(&svg_req).unwrap()))
         .unwrap();
     let (code, body) = bed.request(req).await;
-    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        code,
+        StatusCode::OK,
+        "stage failed: {}",
+        String::from_utf8_lossy(&body)
+    );
     let svg_staged: shared::ScriptMarkResponse = serde_json::from_slice(&body).unwrap();
     assert!(svg_staged.next_pedal.polylines > 0);
     assert!(!svg_staged.next_pedal.armed);
@@ -1146,8 +1169,13 @@ async fn scriptable_star_marking_api_and_preview_port() {
             .unwrap(),
         ))
         .unwrap();
-    let (code, _) = bed.request(arm_req).await;
-    assert_eq!(code, StatusCode::OK);
+    let (code, body) = bed.request(arm_req).await;
+    assert_eq!(
+        code,
+        StatusCode::OK,
+        "arm failed: {}",
+        String::from_utf8_lossy(&body)
+    );
     bed.until("ready", |p| *p == Phase::Ready).await;
     bed.click().await;
     bed.until("marking", |p| matches!(p, Phase::Marking { .. }))
@@ -1157,6 +1185,7 @@ async fn scriptable_star_marking_api_and_preview_port() {
     })
     .await;
     assert_eq!(bed.phase(), Phase::Disarmed, "{:?}", bed.said());
+    bed.settled(dir.path()).await;
     let mark_count = bed.0.bench.as_ref().unwrap().board.lock().marks.len();
     assert!(
         mark_count > 0,
