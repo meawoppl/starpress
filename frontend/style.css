@@ -590,8 +590,14 @@ main.studio-layout {
 .modal-head h2 { margin: 0; font-size: 16px; color: var(--amber); }
 .modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 .modal-foot {
-    display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px;
+    display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 16px;
     border-top: 1px solid var(--line); background: #1c1713;
+}
+.modal-foot-spacer { margin-right: auto; }
+.tool-btn.pro-btn.star-auto {
+    background: rgba(155, 229, 100, .14);
+    border-color: rgba(155, 229, 100, .55);
+    color: var(--good);
 }
 .preset-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .field-wide { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -606,6 +612,8 @@ main.studio-layout {
 }
 .modal-box h3 { margin: 0; font-size: 12px; color: var(--amber); text-transform: uppercase; letter-spacing: .04em; }
 .modal-box label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
+.modal-box label.check { flex-direction: row; align-items: center; gap: 7px; font-size: 12px; color: var(--text); cursor: pointer; }
+.modal-box label.check input { width: auto; padding: 0; accent-color: var(--amber); }
 .check-row { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--text); }
 .save-form { display: flex; gap: 8px; }
 .save-form input { flex: 1; }

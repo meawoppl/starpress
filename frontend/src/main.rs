@@ -18,7 +18,7 @@ use crate::editor::{on_act, EditorAction, EditorState, HoverTarget, Tool};
 use crate::inspector::InspectorPanel;
 use crate::layers::LayersPanel;
 use crate::link::{use_link, Change};
-use crate::modals::{ActiveModal, StudioModals};
+use crate::modals::{roll_star_splash, ActiveModal, StarSplashConfig, StudioModals};
 use crate::panel::{Shots, Steps};
 use crate::simulator::Simulator;
 use crate::stage::{Placing, Stage};
@@ -104,6 +104,10 @@ fn app() -> Html {
     let placing = use_state(|| None::<Placing>);
     let local_mode = use_state(|| WorkspaceMode::Studio);
     let modal = use_state(|| ActiveModal::None);
+    let star_cfg = use_state(StarSplashConfig::default);
+    let star_busy = use_state(|| false);
+    let star_active = use_state(|| false);
+    let was_marking = use_mut_ref(|| false);
     let hovered = use_state(|| None::<HoverTarget>);
     let last_sent_seq = use_mut_ref(|| 0u64);
 
@@ -308,6 +312,41 @@ fn app() -> Html {
             _ => {}
         });
     }
+    // Star Splash pedal loop: after a clean Studio mark (Marking -> Disarmed), auto re-roll
+    // a fresh random star splash (and optionally re-arm if enabled; never on Stop/Fault).
+    {
+        let live = state.live.clone();
+        let mode = *local_mode;
+        let star_cfg = star_cfg.clone();
+        let star_busy = star_busy.clone();
+        let star_active = star_active.clone();
+        let was_marking = was_marking.clone();
+        let store = state.dispatcher();
+        use_effect_with(phase, move |_| match live.as_ref().map(|l| &l.phase) {
+            Some(Phase::Marking { .. }) => {
+                *was_marking.borrow_mut() = true;
+            }
+            Some(Phase::Disarmed) if *was_marking.borrow() => {
+                *was_marking.borrow_mut() = false;
+                if mode == WorkspaceMode::Studio && *star_active && star_cfg.auto_reroll {
+                    let cfg = (*star_cfg).clone();
+                    let arm = cfg.auto_rearm;
+                    roll_star_splash(
+                        cfg,
+                        arm,
+                        store.clone(),
+                        star_busy.clone(),
+                        star_active.clone(),
+                        None,
+                    );
+                }
+            }
+            Some(Phase::Fault { .. } | Phase::Idle) | None => {
+                *was_marking.borrow_mut() = false;
+            }
+            _ => {}
+        });
+    }
 
     // Upload callbacks for SVG & raster images into Studio.
     let make_importer = |endpoint: &'static str, kind_label: &'static str| {
@@ -459,6 +498,44 @@ fn app() -> Html {
                         <button class="tool-btn" disabled={!editor.can_redo()} title="Redo (Ctrl+Shift+Z)"
                             onclick={on_act(&editor, || EditorAction::Redo)}>{ "↷" }</button>
                         <span class="tb-sep" />
+                        <button
+                            class={classes!(
+                                "tool-btn",
+                                "pro-btn",
+                                (*star_active && star_cfg.auto_reroll).then_some("star-auto")
+                            )}
+                            title={if *star_active && star_cfg.auto_reroll {
+                                "Star Splash settings (Auto re-roll ON after each pedal mark)"
+                            } else {
+                                "Random Star Splash generator & pedal loop settings"
+                            }}
+                            onclick={{
+                                let modal = modal.clone();
+                                Callback::from(move |_| modal.set(ActiveModal::StarSplash))
+                            }}
+                        >{ "★ Stars" }</button>
+                        <button
+                            class="tool-btn pro-btn"
+                            disabled={*star_busy || matches!(state.live.as_ref().map(|l| &l.phase), Some(Phase::Marking { .. }))}
+                            title="1-click: roll a fresh random Star Splash onto the bed"
+                            onclick={{
+                                let star_cfg = star_cfg.clone();
+                                let store = state.dispatcher();
+                                let star_busy = star_busy.clone();
+                                let star_active = star_active.clone();
+                                Callback::from(move |_| {
+                                    roll_star_splash(
+                                        (*star_cfg).clone(),
+                                        false,
+                                        store.clone(),
+                                        star_busy.clone(),
+                                        star_active.clone(),
+                                        None,
+                                    );
+                                })
+                            }}
+                        >{ if *star_busy { "…" } else { "↻ Roll" } }</button>
+                        <span class="tb-sep" />
                         <button class="tool-btn pro-btn" title="Generate UV Material Test Matrix"
                             onclick={{
                                 let modal = modal.clone();
@@ -536,6 +613,9 @@ fn app() -> Html {
                 }}
                 editor={editor.clone()}
                 state={state.clone()}
+                star_cfg={star_cfg.clone()}
+                star_busy={star_busy.clone()}
+                star_active={star_active.clone()}
             />
             <ul class="toasts" aria-live="polite">{ for toasts }</ul>
         </>

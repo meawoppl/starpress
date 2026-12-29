@@ -1,12 +1,15 @@
-//! Studio Pro modals: Material Test Grid wizard, Saved Projects library, and Shop Run History.
+//! Studio Pro modals: Star Splash generator, Material Test Grid wizard, Saved Projects library,
+//! and Shop Run History.
 
 use crate::editor::{EditorAction, EditorState};
 use crate::fields::{NumberField, TextField};
 use crate::link::{Change, State};
 use gloo_net::http::Request;
 use shared::{
-    Document, ImportResponse, Level, ProjectSummary, RunRecord, TestGridAxis, TestGridRequest,
-    FIELD_HALF_MM, STUDIO_HISTORY_PATH, STUDIO_PROJECTS_PATH, STUDIO_TEST_GRID_PATH,
+    Calibration, Document, ImportResponse, Level, MaterialPreset, OpKind, ProjectSummary,
+    RunRecord, ScriptAlignment, ScriptMarkRequest, ScriptMarkResponse, StarfieldSpec, TestGridAxis,
+    TestGridRequest, FIELD_HALF_MM, SCRIPT_MARK_PATH, SCRIPT_PREVIEW_PATH, STUDIO_HISTORY_PATH,
+    STUDIO_PROJECTS_PATH, STUDIO_TEST_GRID_PATH,
 };
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{HtmlInputElement, HtmlSelectElement};
@@ -15,9 +18,188 @@ use yew::prelude::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
     None,
+    StarSplash,
     TestGrid,
     Projects,
     History,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StarSplashConfig {
+    pub star_count: usize,
+    pub dot_count: usize,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub min_star_mm: f64,
+    pub max_star_mm: f64,
+    pub margin_mm: f64,
+    pub min_gap_mm: f64,
+    pub tx_mm: f64,
+    pub ty_mm: f64,
+    pub rotation_deg: f64,
+    pub preset: String,
+    pub replace: bool,
+    pub auto_reroll: bool,
+    pub auto_rearm: bool,
+    pub ignore_calibration: bool,
+    pub ignore_door: bool,
+}
+
+impl Default for StarSplashConfig {
+    fn default() -> Self {
+        let spec = StarfieldSpec::default();
+        Self {
+            star_count: spec.star_count,
+            dot_count: spec.dot_count,
+            width_mm: spec.width_mm,
+            height_mm: spec.height_mm,
+            min_star_mm: spec.min_star_mm,
+            max_star_mm: spec.max_star_mm,
+            margin_mm: spec.margin_mm,
+            min_gap_mm: spec.min_gap_mm,
+            tx_mm: 0.0,
+            ty_mm: 0.0,
+            rotation_deg: 0.0,
+            preset: "cf-white".into(),
+            replace: true,
+            auto_reroll: true,
+            auto_rearm: false,
+            ignore_calibration: false,
+            ignore_door: false,
+        }
+    }
+}
+
+fn random_star_seed() -> u64 {
+    let raw = (js_sys::Math::random() * 9_007_199_254_740_991.0) as u64;
+    let time = (js_sys::Date::now() as u64).rotate_left(17);
+    (raw ^ time) | 1
+}
+
+/// Rolls a fresh random Star Splash via `POST /api/script/mark`.
+///
+/// The backend stages and compiles the new starfield into Studio mode and broadcasts the updated
+/// `Document` and `ToolpathPreview` over WebSocket automatically.
+pub fn roll_star_splash(
+    cfg: StarSplashConfig,
+    arm: bool,
+    store: UseReducerDispatcher<State>,
+    busy: UseStateHandle<bool>,
+    star_active: UseStateHandle<bool>,
+    on_done: Option<Callback<()>>,
+) {
+    if *busy {
+        return;
+    }
+    busy.set(true);
+    let seed = random_star_seed();
+    let min_star = cfg.min_star_mm.min(cfg.max_star_mm).clamp(0.3, 12.0);
+    let max_star = cfg.min_star_mm.max(cfg.max_star_mm).clamp(min_star, 14.0);
+    let alignment =
+        if cfg.tx_mm.abs() > 1e-6 || cfg.ty_mm.abs() > 1e-6 || cfg.rotation_deg.abs() > 1e-6 {
+            Some(ScriptAlignment {
+                tx_mm: cfg.tx_mm,
+                ty_mm: cfg.ty_mm,
+                rotation_deg: cfg.rotation_deg,
+                label: Some("Star Splash".into()),
+                ..ScriptAlignment::default()
+            })
+        } else {
+            None
+        };
+
+    let req = ScriptMarkRequest {
+        name: Some(format!("Star Splash #{:04x}", seed & 0xffff)),
+        replace: cfg.replace,
+        alignment,
+        stars: Some(StarfieldSpec {
+            width_mm: cfg.width_mm.clamp(6.0, FIELD_HALF_MM * 2.0),
+            height_mm: cfg.height_mm.clamp(6.0, FIELD_HALF_MM * 2.0),
+            seed,
+            star_count: cfg.star_count.min(400),
+            dot_count: cfg.dot_count.min(600),
+            min_star_mm: min_star,
+            max_star_mm: max_star,
+            margin_mm: cfg.margin_mm.clamp(0.0, 20.0),
+            min_gap_mm: cfg.min_gap_mm.clamp(0.0, 10.0),
+            ..StarfieldSpec::default()
+        }),
+        preset: Some(cfg.preset.clone()),
+        arm,
+        ignore_door: cfg.ignore_door,
+        ignore_calibration: cfg.ignore_calibration,
+        ..ScriptMarkRequest::default()
+    };
+
+    spawn_local(async move {
+        let res = match Request::post(SCRIPT_MARK_PATH).json(&req) {
+            Ok(rb) => rb.send().await,
+            Err(e) => {
+                busy.set(false);
+                store.dispatch(Change::Say(
+                    Level::Danger,
+                    format!("Could not encode star splash request: {e}"),
+                ));
+                return;
+            }
+        };
+        busy.set(false);
+        match res {
+            Ok(resp) if resp.ok() => match resp.json::<ScriptMarkResponse>().await {
+                Ok(out) => {
+                    star_active.set(true);
+                    for w in out.warnings {
+                        store.dispatch(Change::Say(Level::Warning, w));
+                    }
+                    if let Some(err) = out.arm_error {
+                        store.dispatch(Change::Say(
+                            Level::Warning,
+                            format!(
+                                "★ Rolled {} stars/dots ({:.1}s), not armed: {}",
+                                out.stars_placed, out.next_pedal.total_seconds, err
+                            ),
+                        ));
+                    } else if arm && out.next_pedal.armed {
+                        store.dispatch(Change::Say(
+                            Level::Good,
+                            format!(
+                                "★ Rolled {} stars/dots ({:.1}s) — ARMED for pedal",
+                                out.stars_placed, out.next_pedal.total_seconds
+                            ),
+                        ));
+                    } else {
+                        store.dispatch(Change::Say(
+                            Level::Good,
+                            format!(
+                                "★ Rolled {} stars/dots ({} strokes, {:.1}s)",
+                                out.stars_placed,
+                                out.next_pedal.strokes,
+                                out.next_pedal.total_seconds
+                            ),
+                        ));
+                    }
+                    if let Some(cb) = on_done {
+                        cb.emit(());
+                    }
+                }
+                Err(e) => store.dispatch(Change::Say(
+                    Level::Danger,
+                    format!("Invalid star splash response: {e}"),
+                )),
+            },
+            Ok(resp) => {
+                let msg = resp
+                    .text()
+                    .await
+                    .unwrap_or_else(|_| "Star splash failed".into());
+                store.dispatch(Change::Say(Level::Danger, msg));
+            }
+            Err(e) => store.dispatch(Change::Say(
+                Level::Danger,
+                format!("Star splash error: {e}"),
+            )),
+        }
+    });
 }
 
 #[derive(Properties, PartialEq)]
@@ -26,6 +208,9 @@ pub struct ModalProps {
     pub on_close: Callback<()>,
     pub editor: UseReducerHandle<EditorState>,
     pub state: UseReducerHandle<State>,
+    pub star_cfg: UseStateHandle<StarSplashConfig>,
+    pub star_busy: UseStateHandle<bool>,
+    pub star_active: UseStateHandle<bool>,
 }
 
 const AXES: [TestGridAxis; 5] = [
@@ -91,6 +276,15 @@ pub fn studio_modals(p: &ModalProps) -> Html {
                 {
                     match p.active {
                         ActiveModal::None => html! {},
+                        ActiveModal::StarSplash => html! {
+                            <StarSplashModal
+                                on_close={p.on_close.clone()}
+                                state={p.state.clone()}
+                                cfg={p.star_cfg.clone()}
+                                busy={p.star_busy.clone()}
+                                star_active={p.star_active.clone()}
+                            />
+                        },
                         ActiveModal::TestGrid => html! {
                             <TestGridModal
                                 on_close={p.on_close.clone()}
@@ -680,6 +874,330 @@ fn history_modal(p: &HistoryProps) -> Html {
 
             <footer class="modal-foot">
                 <button class="secondary" onclick={p.on_close.reform(|_| ())}>{ "Close" }</button>
+            </footer>
+        </>
+    }
+}
+
+#[derive(Properties, PartialEq)]
+struct StarSplashModalProps {
+    on_close: Callback<()>,
+    state: UseReducerHandle<State>,
+    cfg: UseStateHandle<StarSplashConfig>,
+    busy: UseStateHandle<bool>,
+    star_active: UseStateHandle<bool>,
+}
+
+#[function_component(StarSplashModal)]
+fn star_splash_modal(p: &StarSplashModalProps) -> Html {
+    let cfg = &p.cfg;
+    let presets: Vec<MaterialPreset> = MaterialPreset::builtins()
+        .into_iter()
+        .filter(|pr| !matches!(pr.op.kind, OpKind::Raster(_)))
+        .collect();
+
+    let live = p.state.live.as_ref();
+    let calibrated = live.is_some_and(|l| l.calibration == Calibration::Done);
+    let door_open = live.is_some_and(|l| l.machine.door_open);
+    let connected = live.is_some_and(|l| l.machine.connected);
+
+    let set_num = |f: fn(&mut StarSplashConfig, f64)| {
+        let cfg = cfg.clone();
+        Callback::from(move |v: f64| {
+            let mut next = (*cfg).clone();
+            f(&mut next, v);
+            cfg.set(next);
+        })
+    };
+
+    let apply_density = |stars: usize, dots: usize, w: f64, h: f64| {
+        let cfg = cfg.clone();
+        Callback::from(move |_| {
+            let mut next = (*cfg).clone();
+            next.star_count = stars;
+            next.dot_count = dots;
+            next.width_mm = w;
+            next.height_mm = h;
+            cfg.set(next);
+        })
+    };
+
+    let trigger_roll = |arm: bool| {
+        let cfg = cfg.clone();
+        let store = p.state.dispatcher();
+        let busy = p.busy.clone();
+        let star_active = p.star_active.clone();
+        let on_close = p.on_close.clone();
+        Callback::from(move |_| {
+            roll_star_splash(
+                (*cfg).clone(),
+                arm,
+                store.clone(),
+                busy.clone(),
+                star_active.clone(),
+                Some(on_close.clone()),
+            );
+        })
+    };
+
+    let fits = cfg.width_mm <= FIELD_HALF_MM * 2.0 && cfg.height_mm <= FIELD_HALF_MM * 2.0;
+
+    html! {
+        <>
+            <header class="modal-head">
+                <h2>{ "★ Random Star Splash" }</h2>
+                <button class="icon-btn" onclick={p.on_close.reform(|_| ())}>{ "×" }</button>
+            </header>
+
+            <div class="modal-body">
+                <div class="preset-row">
+                    <button class="mini-btn" onclick={apply_density(18, 24, 56.0, 56.0)}>{ "Sparse (18★ / 24·)" }</button>
+                    <button class="mini-btn" onclick={apply_density(36, 48, 56.0, 56.0)}>{ "Classic (36★ / 48·)" }</button>
+                    <button class="mini-btn" onclick={apply_density(60, 80, 56.0, 56.0)}>{ "Dense (60★ / 80·)" }</button>
+                    <button class="mini-btn" onclick={apply_density(48, 64, 64.0, 64.0)}>{ "Full Bed (64×64)" }</button>
+                </div>
+
+                <div class="modal-grid2">
+                    <div class="modal-box">
+                        <h3>{ "Starfield Pattern" }</h3>
+                        <div class="xy-grid">
+                            <label>
+                                <span>{ "Stars (★)" }</span>
+                                <NumberField
+                                    min="0" max="400" step="1" decimals={Some(0)}
+                                    value={cfg.star_count as f64}
+                                    on_live={set_num(|c, v| c.star_count = v.clamp(0.0, 400.0) as usize)}
+                                    on_commit={set_num(|c, v| c.star_count = v.clamp(0.0, 400.0) as usize)}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Dots (·)" }</span>
+                                <NumberField
+                                    min="0" max="600" step="1" decimals={Some(0)}
+                                    value={cfg.dot_count as f64}
+                                    on_live={set_num(|c, v| c.dot_count = v.clamp(0.0, 600.0) as usize)}
+                                    on_commit={set_num(|c, v| c.dot_count = v.clamp(0.0, 600.0) as usize)}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Min ★ mm" }</span>
+                                <NumberField
+                                    min="0.3" max="12" step="0.1" decimals={Some(1)}
+                                    value={cfg.min_star_mm}
+                                    on_live={set_num(|c, v| c.min_star_mm = v.clamp(0.3, 12.0))}
+                                    on_commit={set_num(|c, v| c.min_star_mm = v.clamp(0.3, 12.0))}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Max ★ mm" }</span>
+                                <NumberField
+                                    min="0.4" max="14" step="0.1" decimals={Some(1)}
+                                    value={cfg.max_star_mm}
+                                    on_live={set_num(|c, v| c.max_star_mm = v.clamp(0.4, 14.0))}
+                                    on_commit={set_num(|c, v| c.max_star_mm = v.clamp(0.4, 14.0))}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Min Gap mm" }</span>
+                                <NumberField
+                                    min="0" max="10" step="0.1" decimals={Some(1)}
+                                    value={cfg.min_gap_mm}
+                                    on_live={set_num(|c, v| c.min_gap_mm = v.clamp(0.0, 10.0))}
+                                    on_commit={set_num(|c, v| c.min_gap_mm = v.clamp(0.0, 10.0))}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Margin mm" }</span>
+                                <NumberField
+                                    min="0" max="20" step="0.5" decimals={Some(1)}
+                                    value={cfg.margin_mm}
+                                    on_live={set_num(|c, v| c.margin_mm = v.clamp(0.0, 20.0))}
+                                    on_commit={set_num(|c, v| c.margin_mm = v.clamp(0.0, 20.0))}
+                                />
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="modal-box">
+                        <h3>{ "Area, Position & Material" }</h3>
+                        <label>
+                            <span>{ "Material Preset" }</span>
+                            <select value={cfg.preset.clone()} onchange={{
+                                let cfg = cfg.clone();
+                                Callback::from(move |e: Event| {
+                                    let val = e.target_unchecked_into::<HtmlSelectElement>().value();
+                                    let mut next = (*cfg).clone();
+                                    next.preset = val;
+                                    cfg.set(next);
+                                })
+                            }}>
+                                { for presets.iter().map(|pr| {
+                                    let tag = if pr.verified { "✓" } else { "·" };
+                                    html! {
+                                        <option value={pr.id.clone()} selected={pr.id == cfg.preset}>
+                                            { format!("{tag} {} — {}", pr.material, pr.name) }
+                                        </option>
+                                    }
+                                }) }
+                            </select>
+                        </label>
+                        <div class="xy-grid">
+                            <label>
+                                <span>{ "Width mm" }</span>
+                                <NumberField
+                                    min="6" max="69" step="1" decimals={Some(1)}
+                                    value={cfg.width_mm}
+                                    on_live={set_num(|c, v| c.width_mm = v.clamp(6.0, FIELD_HALF_MM * 2.0))}
+                                    on_commit={set_num(|c, v| c.width_mm = v.clamp(6.0, FIELD_HALF_MM * 2.0))}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Height mm" }</span>
+                                <NumberField
+                                    min="6" max="69" step="1" decimals={Some(1)}
+                                    value={cfg.height_mm}
+                                    on_live={set_num(|c, v| c.height_mm = v.clamp(6.0, FIELD_HALF_MM * 2.0))}
+                                    on_commit={set_num(|c, v| c.height_mm = v.clamp(6.0, FIELD_HALF_MM * 2.0))}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Offset X mm" }</span>
+                                <NumberField
+                                    min="-30" max="30" step="0.5" decimals={Some(1)}
+                                    value={cfg.tx_mm}
+                                    on_live={set_num(|c, v| c.tx_mm = v.clamp(-30.0, 30.0))}
+                                    on_commit={set_num(|c, v| c.tx_mm = v.clamp(-30.0, 30.0))}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Offset Y mm" }</span>
+                                <NumberField
+                                    min="-30" max="30" step="0.5" decimals={Some(1)}
+                                    value={cfg.ty_mm}
+                                    on_live={set_num(|c, v| c.ty_mm = v.clamp(-30.0, 30.0))}
+                                    on_commit={set_num(|c, v| c.ty_mm = v.clamp(-30.0, 30.0))}
+                                />
+                            </label>
+                            <label>
+                                <span>{ "Rotate °" }</span>
+                                <NumberField
+                                    min="-180" max="180" step="1" decimals={Some(1)}
+                                    value={cfg.rotation_deg}
+                                    on_live={set_num(|c, v| c.rotation_deg = v.clamp(-180.0, 180.0))}
+                                    on_commit={set_num(|c, v| c.rotation_deg = v.clamp(-180.0, 180.0))}
+                                />
+                            </label>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="modal-box">
+                    <h3>{ "Pedal Trigger Loop" }</h3>
+                    <label class="check">
+                        <input type="checkbox" checked={cfg.replace} onchange={{
+                            let cfg = cfg.clone();
+                            Callback::from(move |e: Event| {
+                                let mut next = (*cfg).clone();
+                                next.replace = e.target_unchecked_into::<HtmlInputElement>().checked();
+                                cfg.set(next);
+                            })
+                        }} />
+                        <span>{ "Replace current bed artwork on each roll" }</span>
+                    </label>
+                    <label class="check">
+                        <input type="checkbox" checked={cfg.auto_reroll} onchange={{
+                            let cfg = cfg.clone();
+                            Callback::from(move |e: Event| {
+                                let mut next = (*cfg).clone();
+                                next.auto_reroll = e.target_unchecked_into::<HtmlInputElement>().checked();
+                                if !next.auto_reroll {
+                                    next.auto_rearm = false;
+                                }
+                                cfg.set(next);
+                            })
+                        }} />
+                        <span>{ "Auto re-roll fresh random stars right after each pedal mark completes" }</span>
+                    </label>
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            disabled={!cfg.auto_reroll}
+                            checked={cfg.auto_reroll && cfg.auto_rearm}
+                            onchange={{
+                                let cfg = cfg.clone();
+                                Callback::from(move |e: Event| {
+                                    let mut next = (*cfg).clone();
+                                    next.auto_rearm = e.target_unchecked_into::<HtmlInputElement>().checked();
+                                    cfg.set(next);
+                                })
+                            }}
+                        />
+                        <span>{ "Auto re-arm foot pedal after each re-roll (swap part → pull pedal; never re-arms on Stop/Fault)" }</span>
+                    </label>
+                    if !calibrated {
+                        <label class="check">
+                            <input type="checkbox" checked={cfg.ignore_calibration} onchange={{
+                                let cfg = cfg.clone();
+                                Callback::from(move |e: Event| {
+                                    let mut next = (*cfg).clone();
+                                    next.ignore_calibration = e.target_unchecked_into::<HtmlInputElement>().checked();
+                                    cfg.set(next);
+                                })
+                            }} />
+                            <span>{ "Bypass camera calibration when arming (check alignment with red pointer Frame)" }</span>
+                        </label>
+                    }
+                    if door_open {
+                        <label class="check">
+                            <input type="checkbox" checked={cfg.ignore_door} onchange={{
+                                let cfg = cfg.clone();
+                                Callback::from(move |e: Event| {
+                                    let mut next = (*cfg).clone();
+                                    next.ignore_door = e.target_unchecked_into::<HtmlInputElement>().checked();
+                                    cfg.set(next);
+                                })
+                            }} />
+                            <span>{ "Override open door interlock (355 nm UV eyewear required)" }</span>
+                        </label>
+                    }
+                </div>
+
+                <div class={classes!("risk", if fits { "low" } else { "elevated" })}>
+                    {
+                        format!(
+                            "Tip: Use the toolbar \"↻ Roll\" button anytime to shuffle a fresh random splash in 1 click. {}",
+                            if cfg.auto_reroll && cfg.auto_rearm {
+                                "Pedal loop: Mark → Auto re-roll → Auto re-arm."
+                            } else if cfg.auto_reroll {
+                                "Pedal loop: Mark → Auto re-roll (click Arm when next part is seated)."
+                            } else {
+                                "Manual mode: click ↻ Roll whenever you want a new random pattern."
+                            }
+                        )
+                    }
+                </div>
+            </div>
+
+            <footer class="modal-foot">
+                <a
+                    class="tool-btn pro-btn modal-foot-spacer"
+                    href={SCRIPT_PREVIEW_PATH}
+                    target="_blank"
+                    rel="noopener"
+                    title="Open dedicated live next-pedal preview page in a new tab"
+                >{ "Preview ↗" }</a>
+                <button class="secondary" onclick={p.on_close.reform(|_| ())}>{ "Close" }</button>
+                <button class="secondary" disabled={*p.busy} onclick={trigger_roll(false)}>
+                    { if *p.busy { "Rolling…" } else { "Roll ★" } }
+                </button>
+                <button
+                    class="primary"
+                    disabled={*p.busy || !connected}
+                    onclick={trigger_roll(true)}
+                    title={if connected { "Generate fresh random stars and arm foot pedal" } else { "Laser offline" }}
+                >
+                    { if *p.busy { "Rolling…" } else { "Roll & Arm ★" } }
+                </button>
             </footer>
         </>
     }
