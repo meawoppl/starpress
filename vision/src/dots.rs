@@ -278,15 +278,21 @@ pub fn find_dots_with(
 /// Pixel score measuring how strongly a pixel gained red light relative to a pointer-off frame.
 /// Handles both vivid red spots and saturated white cores surrounded by a red halo.
 #[inline]
-fn red_delta_score(bg_rgb: &[u8], lit_rgb: &[u8], idx: usize) -> i32 {
+fn pointer_delta_score(bg_rgb: &[u8], lit_rgb: &[u8], idx: usize) -> i32 {
     let dr = (lit_rgb[idx] as i32 - bg_rgb[idx] as i32).max(0);
     let dg = (lit_rgb[idx + 1] as i32 - bg_rgb[idx + 1] as i32).max(0);
     let db = (lit_rgb[idx + 2] as i32 - bg_rgb[idx + 2] as i32).max(0);
-    (dr - 12).max(0) + (dr - dg - 8).max(0) + (dr - db - 8).max(0)
+    let peak = dr.max(dg).max(db);
+    if peak < 16 {
+        return 0;
+    }
+    let energy = (dr + dg + db) / 2;
+    (peak - 16) + (energy - 16).max(0)
 }
 
 /// Finds the sub-pixel centre `(x, y)` (with first pixel centre at `(0.5, 0.5)`) of a single
-/// red pilot laser dot by differencing a pointer-off RGB background against a pointer-on RGB frame.
+/// pilot aiming laser dot (blue 450 nm, red 650 nm, green, or saturated white core) by
+/// differencing a pointer-off RGB background against a pointer-on RGB frame.
 pub fn find_red_dot(bg_rgb: &[u8], lit_rgb: &[u8], w: usize, h: usize) -> Option<Point> {
     let n = w.checked_mul(h)?.checked_mul(3)?;
     if w < 48 || h < 48 || bg_rgb.len() != n || lit_rgb.len() != n {
@@ -304,7 +310,7 @@ pub fn find_red_dot(bg_rgb: &[u8], lit_rgb: &[u8], w: usize, h: usize) -> Option
                 let row = (y0 + dy) * w;
                 for dx in 0..2 {
                     let idx = (row + x0 + dx) * 3;
-                    m = m.max(red_delta_score(bg_rgb, lit_rgb, idx));
+                    m = m.max(pointer_delta_score(bg_rgb, lit_rgb, idx));
                 }
             }
             coarse[gy * gw + gx] = m;
@@ -344,39 +350,41 @@ pub fn find_red_dot(bg_rgb: &[u8], lit_rgb: &[u8], w: usize, h: usize) -> Option
     if best_sum < 160 {
         return None;
     }
-    // Reject ambiguous frames with a strong second spot far from the peak.
+    // Reject ambiguous frames with a competing second spot far outside the dot's own bloom halo.
+    let exclude_r = (gw / 16).max(24);
     let mut second_sum = 0i32;
     for &(sum, gx, gy) in &peaks {
-        if gx.abs_diff(best_pos.0) > 20 || gy.abs_diff(best_pos.1) > 20 {
+        if gx.abs_diff(best_pos.0) > exclude_r || gy.abs_diff(best_pos.1) > exclude_r {
             second_sum = second_sum.max(sum);
         }
     }
-    if best_sum < second_sum.saturating_mul(2) + 120 {
+    if best_sum < second_sum + second_sum / 2 + 120 {
         return None;
     }
 
-    // Full-resolution sub-pixel centroid in a +/-16 px window around the peak.
+    // Full-resolution sub-pixel centroid in a +/-24 px window around the peak, locking onto the
+    // upper 50% core so wide bloom halos do not skew the centre.
     let cx = best_pos.0 * 2 + 1;
     let cy = best_pos.1 * 2 + 1;
-    let x_lo = cx.saturating_sub(16);
-    let x_hi = (cx + 16).min(w - 1);
-    let y_lo = cy.saturating_sub(16);
-    let y_hi = (cy + 16).min(h - 1);
+    let x_lo = cx.saturating_sub(24);
+    let x_hi = (cx + 24).min(w - 1);
+    let y_lo = cy.saturating_sub(24);
+    let y_hi = (cy + 24).min(h - 1);
 
     let mut local_max = 0i32;
     for y in y_lo..=y_hi {
         for x in x_lo..=x_hi {
-            local_max = local_max.max(red_delta_score(bg_rgb, lit_rgb, (y * w + x) * 3));
+            local_max = local_max.max(pointer_delta_score(bg_rgb, lit_rgb, (y * w + x) * 3));
         }
     }
     if local_max < 25 {
         return None;
     }
-    let thresh = (local_max * 35 / 100).max(15);
+    let thresh = (local_max * 50 / 100).max(16);
     let (mut sx, mut sy, mut sw) = (0.0f64, 0.0f64, 0.0f64);
     for y in y_lo..=y_hi {
         for x in x_lo..=x_hi {
-            let s = red_delta_score(bg_rgb, lit_rgb, (y * w + x) * 3);
+            let s = pointer_delta_score(bg_rgb, lit_rgb, (y * w + x) * 3);
             if s >= thresh {
                 let wt = f64::from(s);
                 sx += (x as f64 + 0.5) * wt;
@@ -425,6 +433,31 @@ mod red_dot_tests {
             }
         }
         let got = find_red_dot(&bg, &lit, w, h).expect("red dot should be found");
+        assert!(
+            got.distance(target) < 0.35,
+            "expected near {target:?}, got {got:?}"
+        );
+    }
+
+    #[test]
+    fn finds_blue_dot_with_saturated_white_core_and_wide_bloom() {
+        let (w, h) = (320, 240);
+        // Dark matte CF-nylon bed background (luma ~5) with mild camera AE drift (+6).
+        let bg = vec![5u8; w * h * 3];
+        let mut lit = vec![11u8; w * h * 3];
+        let target = Point::new(187.6, 112.4);
+        for y in 0..h {
+            for x in 0..w {
+                let d2 = (x as f64 + 0.5 - target.x).powi(2) + (y as f64 + 0.5 - target.y).powi(2);
+                let bloom = (-d2 / 140.0).exp(); // Wide 450 nm blue halo
+                let core = (-d2 / 6.0).exp(); // Saturated white-blue core
+                let idx = (y * w + x) * 3;
+                lit[idx] = (lit[idx] as f64 + 245.0 * core).min(255.0) as u8;
+                lit[idx + 1] = (lit[idx + 1] as f64 + 245.0 * core + 60.0 * bloom).min(255.0) as u8;
+                lit[idx + 2] = (lit[idx + 2] as f64 + 250.0 * (core + bloom)).min(255.0) as u8;
+            }
+        }
+        let got = find_red_dot(&bg, &lit, w, h).expect("blue dot should be found");
         assert!(
             got.distance(target) < 0.35,
             "expected near {target:?}, got {got:?}"
