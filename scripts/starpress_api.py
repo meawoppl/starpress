@@ -40,6 +40,7 @@ import http.server
 import importlib.util
 import json
 import os
+import random
 import socketserver
 import sys
 import threading
@@ -235,6 +236,26 @@ class _ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
+def _phase_step(ctx: dict[str, Any]) -> str:
+    phase = ctx.get("phase")
+    if isinstance(phase, dict):
+        return str(phase.get("step", ""))
+    return str(phase or "")
+
+
+def _format_staged_summary(resp: dict[str, Any]) -> str:
+    np = resp["next_pedal"]
+    msg = (
+        f"Staged '{np['doc_name']}' v{resp['doc_version']}: "
+        f"{resp['stars_placed']} stars, {np['strokes']} strokes, "
+        f"{np['polylines']} polylines, {np['total_seconds']:.1f}s "
+        f"(armed={np['armed']}, ready_to_arm={np['ready_to_arm']})"
+    )
+    if resp.get("arm_error"):
+        msg += f" [arm refused: {resp['arm_error']}]"
+    return msg
+
+
 def run_script_hook(
     base_url: str,
     callback: ScriptCallback,
@@ -246,12 +267,17 @@ def run_script_hook(
     ignore_door: bool = False,
     ignore_calibration: bool = False,
     watch_seconds: float = 0.0,
+    repeat_on_pedal: bool = False,
 ) -> dict[str, Any]:
     """Run a star-marking script callback and optionally host a live preview server.
 
     When `preview_port` is given, blocks and serves a zero-blue live next-pedal-push
     preview on `http://<preview_host>:<preview_port>/` (with `/preview.svg`, `/frame.jpg`,
     `/state.json`, and `POST /rerun`) until interrupted with Ctrl+C.
+
+    When `repeat_on_pedal` is True, watches for each physical foot-pedal mark to complete
+    and automatically re-runs the callback (rolling a fresh random splash) and re-arms.
+    Never auto-rearms on a machine fault.
     """
     client = StarpressClient(base_url)
     run_lock = threading.Lock()
@@ -263,8 +289,9 @@ def run_script_hook(
         ignore_door=ignore_door,
         ignore_calibration=ignore_calibration,
     )
+    print(f"[starpress_api] {_format_staged_summary(last_response)}", flush=True)
 
-    if preview_port is None:
+    if preview_port is None and not repeat_on_pedal:
         return last_response
 
     def trigger_rerun() -> dict[str, Any]:
@@ -278,6 +305,7 @@ def run_script_hook(
                 ignore_door=ignore_door,
                 ignore_calibration=ignore_calibration,
             )
+            print(f"[starpress_api] {_format_staged_summary(last_response)}", flush=True)
             return last_response
 
     stop_event = threading.Event()
@@ -290,6 +318,50 @@ def run_script_hook(
                     print(f"[starpress_api] watch rerun failed: {exc}", file=sys.stderr)
 
         threading.Thread(target=_watch_loop, daemon=True).start()
+
+    def _pedal_repeat_loop() -> None:
+        saw_marking = False
+        fault_warned = False
+        while not stop_event.wait(0.25):
+            try:
+                ctx = client.context(include_preview=False)
+                step = _phase_step(ctx)
+                if step == "marking":
+                    saw_marking = True
+                    fault_warned = False
+                elif step == "fault":
+                    saw_marking = False
+                    if not fault_warned:
+                        print(
+                            "[starpress_api] Machine faulted — auto-rearm paused until inspected.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        fault_warned = True
+                elif saw_marking and step == "disarmed":
+                    saw_marking = False
+                    # Brief pause so camera frame & laser settlement finish cleanly.
+                    if stop_event.wait(0.4):
+                        return
+                    print("[starpress_api] Pedal run finished — staging next splash...", flush=True)
+                    trigger_rerun()
+            except Exception as exc:
+                print(f"[starpress_api] pedal watch error: {exc}", file=sys.stderr, flush=True)
+
+    if preview_port is None:
+        print(
+            f"[starpress_api] Watching pedal runs on {client.base_url} "
+            "(Ctrl+C to stop)...",
+            flush=True,
+        )
+        try:
+            _pedal_repeat_loop()
+        except KeyboardInterrupt:
+            stop_event.set()
+        return last_response
+
+    if repeat_on_pedal:
+        threading.Thread(target=_pedal_repeat_loop, daemon=True).start()
 
     class PreviewHandler(http.server.BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -427,7 +499,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--dots", type=int, default=48, help="Number of circular star dots")
     parser.add_argument("--width", type=float, default=56.0, help="Starfield width in mm")
     parser.add_argument("--height", type=float, default=56.0, help="Starfield height in mm")
-    parser.add_argument("--seed", type=int, default=1, help="Deterministic PRNG seed")
+    parser.add_argument("--seed", type=int, default=1, help="Deterministic PRNG seed (0 = random)")
+    parser.add_argument(
+        "--repeat-random",
+        action="store_true",
+        help="Roll a fresh random star splash and re-stage (and re-arm if --arm) after every completed foot-pedal mark",
+    )
     parser.add_argument("--tx", type=float, default=0.0, help="Alignment X offset in bed mm")
     parser.add_argument("--ty", type=float, default=0.0, help="Alignment Y offset in bed mm")
     parser.add_argument("--rot", type=float, default=0.0, help="Alignment clockwise rotation deg")
@@ -482,6 +559,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             "label": args.align_label or ("Workpiece" if args.use_workpiece_pose else "CLI Offset"),
         }
 
+    rng = random.SystemRandom()
     if args.script:
         callback = _load_user_callback(args.script)
     else:
@@ -491,6 +569,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             ctx: dict[str, Any],
         ) -> dict[str, Any]:
             _ = (frame_jpeg, active_alignment, ctx)
+            seed = rng.randrange(1, 2**63) if (args.repeat_random or args.seed == 0) else args.seed
             return {
                 "name": args.name,
                 "replace": True,
@@ -498,14 +577,14 @@ def main(argv: Optional[list[str]] = None) -> int:
                 "stars": {
                     "width_mm": args.width,
                     "height_mm": args.height,
-                    "seed": args.seed,
+                    "seed": seed,
                     "star_count": args.stars,
                     "dot_count": args.dots,
                     "keepouts": keepouts,
                 },
             }
 
-    if args.preview_port is None:
+    if args.preview_port is None and not args.repeat_random:
         client = StarpressClient(args.url)
         resp = run_once(
             client,
@@ -515,15 +594,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             ignore_door=args.ignore_door,
             ignore_calibration=args.ignore_calibration,
         )
-        np = resp["next_pedal"]
-        print(
-            f"Staged '{np['doc_name']}' v{resp['doc_version']}: "
-            f"{resp['stars_placed']} stars, {np['strokes']} strokes, "
-            f"{np['polylines']} polylines, {np['total_seconds']:.1f}s "
-            f"(armed={np['armed']}, ready_to_arm={np['ready_to_arm']})"
-        )
-        if resp.get("arm_error"):
-            print(f"Arm refused: {resp['arm_error']}", file=sys.stderr)
+        print(_format_staged_summary(resp))
         if args.save_preview_svg:
             with open(args.save_preview_svg, "w", encoding="utf-8") as fh:
                 fh.write(client.preview_svg())
@@ -554,6 +625,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         ignore_door=args.ignore_door,
         ignore_calibration=args.ignore_calibration,
         watch_seconds=args.watch,
+        repeat_on_pedal=args.repeat_random,
     )
     return 0
 
