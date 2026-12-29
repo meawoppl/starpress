@@ -43,9 +43,14 @@ impl Cells {
     /// Adds lines in the polygon's own coordinates, 0 to 1 from its first corner to the
     /// second and to the fourth. Neighbouring cells count too, since marks spill over.
     pub fn add(&mut self, lines: &[(Point, Point)]) {
+        self.add_wide(lines, 1);
+    }
+    /// Adds lines dilated by `radius` grid cells (e.g. a halo around the red framing pointer).
+    pub fn add_wide(&mut self, lines: &[(Point, Point)], radius: i64) {
+        let r = radius.max(0);
         let near = |v: f64| {
             let at = (v * N as f64).floor() as i64;
-            (at - 1..=at + 1).filter(|v| (0..N as i64).contains(v))
+            (at - r..=at + r).filter(|v| (0..N as i64).contains(v))
         };
         for &(a, b) in lines {
             let steps = (a.distance(b) * 2. * N as f64).ceil().max(1.);
@@ -65,6 +70,7 @@ pub struct Motion {
     reference: Vec<i16>,
     previous: Vec<i16>,
     marks: Option<Cells>,
+    ignore: Option<Cells>,
     region: Option<Cells>,
 }
 /// Average brightness of each cell of a grid laid over the face. Averaging matters:
@@ -117,7 +123,7 @@ fn known(a: &[i16], b: &[i16]) -> Vec<usize> {
 fn drift(a: &[i16], b: &[i16], cells: &[usize]) -> i16 {
     let mut diffs: Vec<i16> = cells.iter().map(|&i| a[i] - b[i]).collect();
     let middle = diffs.len() / 2;
-    (*diffs.select_nth_unstable(middle).1).clamp(-12, 12)
+    (*diffs.select_nth_unstable(middle).1).clamp(-20, 20)
 }
 /// Fraction of these cells that changed. Too few to compare count as all changed.
 fn changed(a: &[i16], b: &[i16], cells: &[usize], drift: i16, fewest: usize) -> f64 {
@@ -128,7 +134,7 @@ fn changed(a: &[i16], b: &[i16], cells: &[usize], drift: i16, fewest: usize) -> 
     let differs = |&&i: &&usize| {
         let (lo, hi) = around(b, i);
         let v = a[i] - drift;
-        v < lo - 14 || v > hi + 14
+        v < lo - 24 || v > hi + 24
     };
     let count = cells.iter().filter(differs).count();
     // A few cells always differ along edges and in noise.
@@ -139,6 +145,11 @@ impl Motion {
     /// frame is still noticed there.
     pub fn set_marks(&mut self, marks: Option<Cells>) {
         self.marks = marks;
+    }
+    /// Cells currently illuminated by the red framing pointer, ignored for both frame-to-frame
+    /// activity and reference obstruction checks.
+    pub fn set_ignore(&mut self, ignore: Option<Cells>) {
+        self.ignore = ignore;
     }
     /// Where the laser can reach. Everywhere when missing.
     pub fn set_region(&mut self, region: Option<Cells>) {
@@ -206,6 +217,7 @@ impl Motion {
         // Two >=60% masks must have at least 20% of the face in common.
         // The score denominator is the actual overlap, not the full image.
         let mut cells = known(&current, &self.previous);
+        cells.retain(|&i| self.ignore.as_ref().is_none_or(|m| !m.0[i]));
         if cells.len() >= FEWEST {
             let light = drift(&current, &self.previous, &cells);
             result.activity = changed(&current, &self.previous, &cells, light, FEWEST);
@@ -215,7 +227,10 @@ impl Motion {
         let nearby = |i: &usize| self.region.as_ref().is_none_or(|r| r.0[*i]);
         let region = (0..N * N).filter(nearby).count().max(1);
         result.nearby_overlap = cells.iter().filter(|i| nearby(i)).count() as f64 / region as f64;
-        cells.retain(|&i| self.marks.as_ref().is_none_or(|m| !m.0[i]));
+        cells.retain(|&i| {
+            self.marks.as_ref().is_none_or(|m| !m.0[i])
+                && self.ignore.as_ref().is_none_or(|m| !m.0[i])
+        });
         if cells.len() >= FEWEST {
             let light = drift(&current, &self.reference, &cells);
             let part =

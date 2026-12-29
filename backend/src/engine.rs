@@ -41,16 +41,16 @@ const FRESH: Duration = Duration::from_millis(900);
 const AFTER_CLICK: Duration = Duration::from_millis(700);
 const CHECK_FOR: Duration = Duration::from_secs(3);
 const IDLE_AFTER: Duration = Duration::from_secs(20 * 60);
-const MAX_ACTIVITY: f64 = 0.02;
-const MAX_OBSTRUCTED: f64 = 0.12;
+const MAX_ACTIVITY: f64 = 0.15;
+const MAX_OBSTRUCTED: f64 = 0.18;
 /// The same for the part of the face that the laser can reach, which is a good deal
 /// smaller. A finger covers a fifth of it.
-const MAX_NEARBY: f64 = 0.10;
+const MAX_NEARBY: f64 = 0.15;
 /// How much of what is visible the clear view has to cover, to notice a hand anywhere.
 const COMPARABLE: f64 = 0.95;
 /// Around fresh marks no more than this may look different when they are added to the
 /// clear view.
-const SPOTLESS: f64 = 0.03;
+const SPOTLESS: f64 = 0.06;
 /// Arming needs a clear view this soon, while the operator's hands are still at the screen.
 pub const CLEAR_VIEW_FOR: Duration = Duration::from_millis(1500);
 /// How far a frame may lag behind what it shows.
@@ -1519,6 +1519,22 @@ impl Engine {
         outline()
             .filter(|p: &Vec<Point>| p.len() > 2 && p.iter().all(|&g| in_field(g)))
             .unwrap_or(whole)
+    }
+
+    /// Active red-pointer framing polygons in galvo millimetres, if the pointer is tracing right
+    /// now (or while checking right after a framing phase), so vision can mask out laser glare.
+    pub fn pointer_outlines(&self, now: Instant) -> Vec<Vec<Point>> {
+        if let Some(outlines) = &self.framing {
+            return outlines.clone();
+        }
+        match self.phase(now) {
+            Phase::Position | Phase::Settle { .. } | Phase::Ready | Phase::Checking
+                if !self.measuring() =>
+            {
+                vec![self.outline(now)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Takes in what the controller reports.

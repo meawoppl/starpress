@@ -2,7 +2,7 @@
 
 use crate::camera::Frame;
 use crate::engine::{self, Engine, Sight, Wanted, CLEAR_VIEW_FOR, LAG};
-use crate::geometry::{in_field, watched_field};
+use crate::geometry::{in_field, on_field, watched_field};
 use crate::lock;
 use shared::Point;
 use std::sync::{Arc, Mutex};
@@ -14,6 +14,10 @@ use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
+
+/// Grid-cell halo (~4 mm on the 69 mm field) masked around the active red framing pointer so
+/// sweeping pointer glare and bloom never trigger false motion or obstruction stalls.
+const POINTER_MASK_RADIUS: i64 = 6;
 
 struct Luma {
     pixels: Vec<u8>,
@@ -29,10 +33,28 @@ fn decode(jpeg: &[u8]) -> Option<Luma> {
     Some(Luma { pixels, w, h })
 }
 
+fn closed_segments(
+    outlines: &[Vec<Point>],
+    map_pt: impl Fn(Point) -> Point,
+) -> Vec<(Point, Point)> {
+    let mut segs = Vec::new();
+    for poly in outlines {
+        if poly.len() < 2 {
+            continue;
+        }
+        for i in 0..poly.len() {
+            let a = map_pt(poly[i]);
+            let b = map_pt(poly[(i + 1) % poly.len()]);
+            segs.push((a, b));
+        }
+    }
+    segs
+}
+
 fn see(engine: &Mutex<Engine>, motion: &mut Motion, luma: &Luma, at: Instant) -> Sight {
     let Luma { pixels, w, h } = luma;
     let (w, h) = (*w, *h);
-    let (epoch, camera, tags, face, wanted, field, marks) = {
+    let (epoch, camera, tags, face, wanted, field, marks, pointer) = {
         let e = lock(engine);
         let job = e.job.as_ref();
         (
@@ -43,6 +65,7 @@ fn see(engine: &Mutex<Engine>, motion: &mut Motion, luma: &Luma, at: Instant) ->
             e.wants_reference(),
             e.watches_field(),
             e.marks(),
+            e.pointer_outlines(at),
         )
     };
     let mut seen = vision::detect(pixels, w, h, w);
@@ -57,7 +80,16 @@ fn see(engine: &Mutex<Engine>, motion: &mut Motion, luma: &Luma, at: Instant) ->
         .and_then(|(c, map)| vision::track(&seen, &map, &c.map));
     let map = camera.map(|c| c.map).unwrap_or_default();
     let mut region = None;
+    let mut ignore = None;
     let watched: Option<[Point; 4]> = if field {
+        if !pointer.is_empty() {
+            let segs = closed_segments(&pointer, on_field);
+            if !segs.is_empty() {
+                let mut cells = Cells::default();
+                cells.add_wide(&segs, POINTER_MASK_RADIUS);
+                ignore = Some(cells);
+            }
+        }
         Some(watched_field().map(|p| map.to_picture(p)))
     } else {
         fit.zip(face).map(|(fit, face)| {
@@ -65,30 +97,42 @@ fn see(engine: &Mutex<Engine>, motion: &mut Motion, luma: &Luma, at: Instant) ->
             region = Some(Cells::of(|p| {
                 in_field(fit.to_galvo(Point::new(p.x * size.x, p.y * size.y)))
             }));
+            if !pointer.is_empty() && size.x > 0.0 && size.y > 0.0 {
+                let segs = closed_segments(&pointer, |g| {
+                    let p = fit.to_face(g);
+                    Point::new(p.x / size.x, p.y / size.y)
+                });
+                if !segs.is_empty() {
+                    let mut cells = Cells::default();
+                    cells.add_wide(&segs, POINTER_MASK_RADIUS);
+                    ignore = Some(cells);
+                }
+            }
             face.map(|p| map.to_picture(fit.to_galvo(p)))
         })
     };
     motion.set_region(region);
+    motion.set_ignore(ignore);
     let mut activity = None;
     let mut is_reference = false;
     if let Some(quad) = watched {
         motion.set_marks(marks);
+        if let Some(Wanted::Now(armed)) = wanted {
+            if (armed + LAG..armed + CLEAR_VIEW_FOR).contains(&at)
+                && motion.capture_reference(pixels, w, h, w, &quad)
+            {
+                is_reference = true;
+            }
+        }
         let now = motion.update(pixels, w, h, w, &quad);
         activity = Some(now);
-        is_reference = match wanted {
-            None => false,
-            Some(Wanted::Now(armed)) => {
-                (armed + LAG..armed + CLEAR_VIEW_FOR).contains(&at)
-                    && motion.capture_reference(pixels, w, h, w, &quad)
+        if let Some(Wanted::Marks(ended)) = wanted {
+            let clear = at > ended + LAG && engine::spotless(now);
+            if clear {
+                motion.accept_marks();
+                is_reference = true;
             }
-            Some(Wanted::Marks(ended)) => {
-                let clear = at > ended + LAG && engine::spotless(now);
-                if clear {
-                    motion.accept_marks();
-                }
-                clear
-            }
-        };
+        }
         tracing::debug!(?activity, is_reference);
     }
     Sight {

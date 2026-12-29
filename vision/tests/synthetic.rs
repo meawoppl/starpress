@@ -368,3 +368,55 @@ fn partial_face_uses_only_common_samples() {
     assert!(!m.capture_reference(&img, 512, 512, 512, &too_little));
     assert!(!m.update(&img, 512, 512, 512, &right).valid);
 }
+
+#[test]
+fn framing_pointer_mask_ignores_glare_but_keeps_hand_detection() {
+    let mut m = Motion::default();
+    let quad = square(20., 20., 400.);
+    let mut img = vec![6; 512 * 512]; // Dark bed (matching real CF-nylon enclosure)
+    assert!(m.capture_reference(&img, 512, 512, 512, &quad));
+
+    // Mask a 6-cell halo around a framing square at [0.15..0.85, 0.15..0.85].
+    let mut mask = vision::Cells::default();
+    let segs = [
+        (p(0.15, 0.15), p(0.85, 0.15)),
+        (p(0.85, 0.15), p(0.85, 0.85)),
+        (p(0.85, 0.85), p(0.15, 0.85)),
+        (p(0.15, 0.85), p(0.15, 0.15)),
+    ];
+    mask.add_wide(&segs, 6);
+    m.set_ignore(Some(mask));
+
+    // Bright sweeping red framing laser along the top edge (y = 20 + 0.15*400 = 80, ±8 px bloom)
+    // plus mild global AE drift (+18 luma).
+    img.fill(24);
+    for y in 72..88 {
+        img[y * 512 + 76..y * 512 + 364].fill(255);
+    }
+    let a = m.update(&img, 512, 512, 512, &quad);
+    assert!(
+        a.valid && a.activity == 0.0 && a.obstructed == 0.0,
+        "framing glare should be ignored: {a:?}"
+    );
+
+    // Next frame: framing laser sweeps to the bottom edge (y = 360) — still zero false motion.
+    img.fill(10);
+    for y in 352..368 {
+        img[y * 512 + 76..y * 512 + 364].fill(255);
+    }
+    let b = m.update(&img, 512, 512, 512, &quad);
+    assert!(
+        b.valid && b.activity == 0.0 && b.obstructed == 0.0,
+        "sweeping framing glare should stay ignored: {b:?}"
+    );
+
+    // A hand entering the centre of the bed is STILL clearly detected.
+    for y in 150..290 {
+        img[y * 512 + 150..y * 512 + 310].fill(140);
+    }
+    let c = m.update(&img, 512, 512, 512, &quad);
+    assert!(
+        c.valid && c.activity > 0.15 && c.obstructed > 0.15,
+        "hand in bed must still be caught: {c:?}"
+    );
+}
